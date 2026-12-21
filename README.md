@@ -4,27 +4,29 @@
 [Nginx](#nginx-reference-configuration) · [Deployment](#deployment) ·
 [Verification and rollback](#verify-and-roll-back) · [Privacy Policy](#privacy-policy) · [License](#license)
 
-This guide covers the production deployment of [Snap Copy](https://snapcopy.cc/).
+This guide covers the production deployment of [Snap Copy](https://snapcopy.cc/) [2.0.0](VERSION).
 The [web app](https://github.com/ricardosaracino/snap-copy-web) and
 [API](https://github.com/ricardosaracino/snap-copy-api) repositories contain the application code,
 local setup instructions and example environment files. Build each component in its own checkout.
-This repository contains documentation and local checks. Pushing a change here does not deploy it.
+This repository contains the production configuration, deployment guide and local checks.
+Pushing a change here does not deploy it.
 
 ## Production layout
 
 Cloudflare sends HTTPS requests to Nginx on the Rocky Linux 9 Droplet. Nginx serves the Angular
-build and sends requests under `/api/` to the NestJS service on the same host.
+build and sends requests under `/api/v2/` to the NestJS service on the same host.
 
-| Component             | Production setting                |
-| --------------------- | --------------------------------- |
-| Public site           | `https://snapcopy.cc`             |
-| SSH host              | `ssh.snapcopy.cc`                 |
-| Nginx site            | `/etc/nginx/conf.d/snapcopy.conf` |
-| Static site           | `/var/www/snapcopy/ui`            |
-| API upstream          | `http://127.0.0.1:3000`           |
-| systemd unit          | `snapcopy-api`                    |
-| API working directory | `/opt/snapcopy/api`               |
-| API settings          | `/opt/snapcopy/api/.env`          |
+| Component                                 | Production setting                |
+|-------------------------------------------|-----------------------------------|
+| Public site                               | `https://snapcopy.cc`             |
+| Public API base                           | `https://snapcopy.cc/api/v2`      |
+| SSH host                                  | `ssh.snapcopy.cc`                 |
+| [Nginx site](#copy-the-nginx-site)        | `/etc/nginx/conf.d/snapcopy.conf` |
+| Static site                               | `/var/www/snapcopy/ui`            |
+| API upstream                              | `http://127.0.0.1:3000`           |
+| systemd unit                              | `snapcopy-api`                    |
+| API working directory                     | `/opt/snapcopy/api`               |
+| [API settings](#copy-the-api-environment) | `/opt/snapcopy/api/.env`          |
 
 **Check compatibility before upgrading.** This guide covers Standard Share and Secure Share v2.
 Use matching web and API builds. Before switching from an older transfer format, stop accepting
@@ -38,17 +40,19 @@ Set the following value in `snap-copy-web/.env` or the build shell. It is the de
 sharing modes. Shell values take precedence. Rebuild the app after changing it.
 
 ```dotenv
-API_BASE_URL=/api
+API_BASE_URL=/api/v2
 ```
 
-Standard Share uses `/api` and Secure Share adds `/secure`. Nginx removes the `/api` prefix
-before forwarding either route. This setting goes into public JavaScript. Keep token values,
-mail settings, file limits and retention settings on the server.
+Standard Share uses `/api/v2`, Secure Share uses `/api/v2/secure` and support requests use
+`/api/v2/mail`. Nginx removes the `/api/v2` prefix before forwarding requests. Share links
+still open the web app at `/download/:uuid` or `/secure/download/:uuid`. The API base URL goes
+into public JavaScript. Keep token values, mail settings, file limits and retention settings
+on the server.
 
 ### CORS and transfer headers
 
-The same-origin configuration needs no CORS changes. The API exposes
-`Access-Control-Expose-Headers: Transfer-Expires-At, Date` on active transfer responses.
+The same-origin configuration needs no CORS changes. The API exposes `Transfer-Expires-At`
+and `Date` on active transfer responses.
 Keep the upstream `Date` and `Transfer-Expires-At` headers intact, including on `HEAD` responses.
 The browser uses them to check transfer access. It reads each file's own `expiresAt` separately.
 
@@ -67,39 +71,66 @@ in the `snapcopy-api` systemd unit. Check the Node.js requirements for the
 Keep the API port private. The service takes a port number, so check the host firewall and
 Droplet network rules even when Nginx connects over loopback.
 
-Edit `/opt/snapcopy/api/.env` on the server. Restrict read access to the service account and
-administrators. Environment variables supplied by the service take precedence over the file.
-Restart the service after changes. The following example uses the default limits and dedicated
-storage paths. Preserve existing storage paths on upgrades.
+The [API environment template](config/.env.example) contains the default limits, storage paths
+and a placeholder for the Mailtrap Email Sending API token. Keep the real `.env` on the server,
+readable only by the service account and administrators. Environment variables supplied by
+the service take precedence over the file.
 
-```dotenv
-PORT=3000
-UPLOAD_DIR=/var/lib/snapcopy/uploads
-SECURE_UPLOAD_DIR=/var/lib/snapcopy/secure-uploads
-WEB_ROOT=/var/www/snapcopy/ui
-UPLOAD_RETENTION_MINUTES=60
-MAX_FILE_BYTES=100000000
-MAX_FILES_PER_TRANSFER=1000
-MAX_TRANSFER_BYTES=1073741824
-MAX_STORAGE_BYTES=10737418240
-MAX_CONCURRENT_UPLOADS=16
-MAX_ACTIVE_TRANSFERS=10000
-FFMPEG_PATH=/usr/bin/ffmpeg
-MAILTRAP_API_TOKEN=your-mailtrap-api-token
-MAIL_FROM=support@snapcopy.cc
-MAIL_TO=support@snapcopy.cc
-MAIL_SUBJECT=Snap Copy support request
+### Copy the API environment
+
+From the local `snap-copy-ops` root, stage the template on the server. Stop if the copy fails.
+
+```bash
+scp config/.env.example root@ssh.snapcopy.cc:/root/snapcopy.env.next
 ```
 
-- Replace the placeholder on the server with a Mailtrap Email Sending API token. Use a verified
-  sending domain and a working support mailbox. Keep the real environment file out of Git and
-  build artifacts.
-- Give the service account access to both storage directories. Use owner-only permissions
-  (`0700`) and keep the directories separate, outside the public web root and build directories,
+**On an existing installation**, the commands below keep the current `MAILTRAP_API_TOKEN`
+line and replace all other file settings. Check the template against your storage paths,
+limits and other overrides before proceeding. The token must be on one line starting with
+`MAILTRAP_API_TOKEN=`. If systemd supplies it instead, omit the `grep` line.
+
+On the server as root, run the following in `/opt/snapcopy/api` during a maintenance window.
+The first copy preserves the current file owner and permissions. The restart briefly
+interrupts both sharing modes.
+
+```bash
+cd /opt/snapcopy/api &&
+  cp -p .env .env.next &&
+  sed '/^MAILTRAP_API_TOKEN=/d' /root/snapcopy.env.next > .env.next &&
+  grep '^MAILTRAP_API_TOKEN=.' .env >> .env.next &&
+  cp -p .env .env.previous &&
+  mv -f .env.next .env &&
+  systemctl restart snapcopy-api
+```
+
+Run the [API and transfer checks](#api-and-transfer-access) for Standard and Secure Share.
+If startup or verification fails, restore the backup on the server from `/opt/snapcopy/api`
+and repeat the checks.
+
+```bash
+cp -p .env.previous .env && systemctl restart snapcopy-api
+```
+
+**For a first installation**, run this on the server as root in `/opt/snapcopy/api` instead.
+Replace `snapcopy` with the systemd service account if it differs.
+
+```bash
+cd /opt/snapcopy/api &&
+  test ! -e .env &&
+  install -m 0600 -o snapcopy /root/snapcopy.env.next .env
+```
+
+Replace the placeholder in the server's `.env` before starting the API. Use a verified
+sending domain and a working support mailbox.
+
+### API settings
+
+- Give the service account access to both storage directories. Use owner-only permissions (`0700`) and keep the directories separate, outside the public web root and build directories,
   with no symlinks in their paths. Set `WEB_ROOT` to the actual static directory.
 - Reserve space for metadata, temporary files, deployments and other applications. Both modes
-  share the storage and concurrency limits. When upgrading from `SECURE_STORAGE_BYTES`, review
-  the combined budget and switch to `MAX_STORAGE_BYTES`.
+  share the storage and concurrency limits. Before upgrading, move any custom budget from
+  `SECURE_STORAGE_BYTES` to `MAX_STORAGE_BYTES`. The API ignores the old variable and defaults
+  to 10 GiB across both modes.
 - Set retention in minutes. Each file expires independently after upload completion. Successful
   sender operations can extend transfer access. Failed requests, recipient activity and status
   checks do not renew access. Expired files become unavailable before periodic cleanup removes them.
@@ -119,7 +150,7 @@ RPM Fusion Free, then install its
 [FFmpeg package](https://download1.rpmfusion.org/free/el/updates/9/x86_64/repoview/ffmpeg.html).
 
 | Step                        | Command on the Droplet                                                                          |
-| --------------------------- | ----------------------------------------------------------------------------------------------- |
+|-----------------------------|-------------------------------------------------------------------------------------------------|
 | Install DNF plugins         | `sudo dnf install -y dnf-plugins-core`                                                          |
 | Enable CRB                  | `sudo dnf config-manager --set-enabled crb`                                                     |
 | Enable EPEL                 | `sudo dnf install -y epel-release`                                                              |
@@ -128,11 +159,8 @@ RPM Fusion Free, then install its
 | Confirm executable location | `command -v ffmpeg`                                                                             |
 | Verify installation         | `/usr/bin/ffmpeg -version`                                                                      |
 
-Set the absolute path printed by `command -v ffmpeg` in `/opt/snapcopy/api/.env`.
-
-```dotenv
-FFMPEG_PATH=/usr/bin/ffmpeg
-```
+Check that `FFMPEG_PATH` in the [API environment template](config/.env.example) matches the
+absolute path printed by `command -v ffmpeg` before copying the settings.
 
 Verify that the service account can execute FFmpeg. If the binary is missing, the API logs a
 warning once per process and accepts video uploads with both thumbnail URLs set to `null`.
@@ -140,201 +168,67 @@ Images and GIFs continue to use Sharp. Video support depends on the installed FF
 
 ## Nginx reference configuration
 
-Use this site file inside the `http` block of `/etc/nginx/nginx.conf`. Keep the global
-`mime.types` include, the origin certificate and private key on the server, and any existing
-default-server rejection blocks. Check `nginx -V` for the HTTP substitution and gzip static
-modules. Enable Cloudflare's public HTTPS redirect and keep TLS between Cloudflare and the
-origin.
+Use [snapcopy.conf](config/snapcopy.conf) inside the `http` block of `/etc/nginx/nginx.conf`.
+Keep the global `mime.types` include, the origin certificate and private key on the server,
+and any existing default-server rejection blocks. On the server, run `nginx -V` from any
+directory to check for the HTTP substitution and gzip static modules. Enable Cloudflare's
+public HTTPS redirect and keep TLS between Cloudflare and the origin.
 
-Before editing `/etc/nginx/conf.d/snapcopy.conf`, save a copy outside the `conf.d/*.conf`
-include pattern. Apply the [validation and reload steps](#validate-nginx) before switching to
-a build that uses CSP nonces. Exclude all HTML entry points from third-party script injection,
-analytics and session recording. A visitor can switch to Secure Share without loading another
-document.
+### Copy the Nginx site
 
-```nginx
-# Only the crypto worker needs WebAssembly compilation.
-map $request_uri $snap_script_source {
-  default "";
-  ~^/worker-[A-Za-z0-9_-]+\.js(?:\?|$) "'wasm-unsafe-eval'";
-}
+From the local `snap-copy-ops` root, stage the file outside the active `conf.d/*.conf` pattern.
+Stop if the copy fails. When changing the API prefix, wait for the [build switch](#switch-builds)
+before installing the staged file.
 
-server {
-  listen 443 ssl;
-  server_name snapcopy.cc;
-
-  root /var/www/snapcopy/ui;
-  index index.html;
-
-  client_max_body_size 1m;
-
-  gzip_comp_level 6;
-  gzip_min_length 1024;
-  gzip_proxied any;
-  gzip_vary on;
-  gzip_types application/javascript text/javascript text/css;
-
-  access_log /var/log/nginx/snapcopy-access.log;
-  error_log /var/log/nginx/snapcopy-error.log;
-
-  ssl_protocols TLSv1.2 TLSv1.3;
-  ssl_certificate /etc/nginx/ssl/snapcopy-origin.pem;
-  ssl_certificate_key /etc/nginx/ssl/snapcopy-origin.key;
-
-  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
-  add_header X-Content-Type-Options "nosniff" always;
-  add_header X-Frame-Options "DENY" always;
-  add_header Referrer-Policy "no-referrer" always;
-  add_header Cross-Origin-Resource-Policy "same-origin" always;
-  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'nonce-$request_id' $snap_script_source; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';" always;
-
-  location / {
-    try_files $uri $uri/ /index.csr.html;
-  }
-
-  location = /index.html {
-    gzip on;
-    expires -1;
-    etag off;
-    if_modified_since off;
-    sub_filter_once off;
-    sub_filter '__SNAP_COPY_CSP_NONCE__' $request_id;
-    gzip_static off;
-    try_files $uri =404;
-  }
-
-  location = /index.csr.html {
-    gzip on;
-    expires -1;
-    etag off;
-    if_modified_since off;
-    sub_filter_once off;
-    sub_filter '__SNAP_COPY_CSP_NONCE__' $request_id;
-    gzip_static off;
-    try_files $uri =404;
-  }
-
-  location ~ ^/privacy-policy(?:/index\.html|/)?$ {
-    gzip on;
-    expires -1;
-    etag off;
-    if_modified_since off;
-    sub_filter_once off;
-    sub_filter '__SNAP_COPY_CSP_NONCE__' $request_id;
-    gzip_static off;
-    try_files /privacy-policy/index.html =404;
-  }
-
-  location = /.well-known/security.txt {
-    default_type text/plain;
-    charset utf-8;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location = /robots.txt {
-    default_type text/plain;
-    charset utf-8;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location = /sitemap.xml {
-    types { }
-    default_type application/xml;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location = /llms.txt {
-    default_type text/plain;
-    charset utf-8;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location = /.well-known/ard.json {
-    default_type application/json;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location = /.well-known/assetlinks.json {
-    types { }
-    default_type application/json;
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location ~ "^/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$" {
-    gzip on;
-    expires 1y;
-    try_files $uri =404;
-  }
-
-  location ~ "^/media/[^/]+-[A-Za-z0-9_-]{8}\.(?:woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif)$" {
-    expires 1y;
-    try_files $uri =404;
-  }
-
-  location ~ ^/(?:favicon\.ico|icon\.(?:png|svg)|snap-scrape\.svg|social-preview\.jpg)$ {
-    expires -1;
-    try_files $uri =404;
-  }
-
-  location ~ ^/[^/]+\.js\.map$ {
-    types { }
-    default_type application/json;
-    try_files $uri =404;
-  }
-
-  location ^~ /api/ {
-    access_log off;
-    proxy_cache off;
-    proxy_intercept_errors off;
-
-    # Forward the API clock and transfer deadline, including on HEAD responses.
-    proxy_pass_header Date;
-    proxy_pass_header Transfer-Expires-At;
-
-    proxy_pass http://127.0.0.1:3000/;
-    proxy_http_version 1.1;
-
-    proxy_set_header Host $host;
-    proxy_set_header Authorization $http_authorization;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-
-    proxy_request_buffering off;
-    proxy_buffering off;
-
-    proxy_read_timeout 300s;
-    proxy_send_timeout 300s;
-
-    # Allow multipart framing and the optional encrypted preview on upload requests.
-    location ~ ^/api/(?:secure/)?upload/[^/]+/?$ {
-      client_max_body_size 102m;
-      rewrite ^/api/(.*)$ /$1 break;
-      proxy_pass http://127.0.0.1:3000;
-    }
-  }
-}
+```bash
+scp config/snapcopy.conf root@ssh.snapcopy.cc:/etc/nginx/conf.d/snapcopy.conf.next
 ```
 
+On the server as root, back up the current site in `/etc/nginx/conf.d`, then install, test
+and reload it. Skip the `cp` line on first installation. A successful reload keeps existing
+connections open.
+
+```bash
+cd /etc/nginx/conf.d &&
+  cp -p snapcopy.conf snapcopy.conf.previous &&
+  mv -f snapcopy.conf.next snapcopy.conf &&
+  nginx -t && systemctl reload nginx
+```
+
+Check the [public site](#public-site) and [both sharing modes](#api-and-transfer-access).
+If validation, reload or verification fails, restore the previous site on the server from
+`/etc/nginx/conf.d` and repeat the checks. On first installation, move the failed file back
+to `snapcopy.conf.next` instead of restoring a backup, then test and reload.
+
+```bash
+cp -p snapcopy.conf.previous snapcopy.conf && nginx -t && systemctl reload nginx
+```
+
+### Routing and response headers
+
+Apply the [validation and reload steps](#validate-nginx) before switching to a build that uses
+CSP nonces. Exclude all HTML entry points from third-party script injection, analytics and
+session recording. A visitor can switch to Secure Share without loading another document.
+
 The homepage and privacy policy serve their prerendered HTML, and direct download URLs get the client
-shell. Both proxy paths strip `/api/` before forwarding requests to the API. Nginx streams
+shell. Nginx forwards `/api/v2/transfer/:uuid` as `/transfer/:uuid` and
+`/api/v2/secure/transfer/:uuid` as `/secure/transfer/:uuid`. Requests under `/api/` that omit
+the version or specify an unsupported version return `404` without serving the web app. Nginx streams
 uploads and downloads, forwards the `Authorization` header and preserves API errors
 and cache headers. Allow `HEAD` through the proxy and CDN so status checks reach the API.
 Keep `Date` and `Transfer-Expires-At` on responses for active transfers. Whole-transfer
-deletion at `DELETE /api/transfer/:uuid` and `DELETE /api/secure/transfer/:uuid` leaves no
-deadline. Keep Cloudflare caching disabled for `/api/*` and configure
+deletion at `DELETE /api/v2/transfer/:uuid` and `DELETE /api/v2/secure/transfer/:uuid` leaves no
+deadline. Keep Cloudflare caching disabled for `/api/v2/*` and configure
 the origin to accept client IPs only from trusted proxies before forwarding `$remote_addr`.
 
-The 102 MiB request limit applies to `/api/upload/:uuid` and `/api/secure/upload/:uuid`.
-It covers the default 100,000,000-byte file, Secure encryption overhead, an optional encrypted
-preview and multipart framing. Other paths allow 1 MiB. If you increase `MAX_FILE_BYTES`,
-adjust the upload limit here and at every upstream proxy. See the
+The 102 MiB request limit applies to `/api/v2/upload/:uuid` and `/api/v2/secure/upload/:uuid`.
+The API checks the multipart request length and the incoming bytes independently. It allows
+64 KiB for framing above the Standard file limit or Secure transfer limit, subject to available
+storage. Keep request buffering disabled so the API can return `413` before the upload finishes.
+The default 100,000,000-byte file, encryption overhead, optional Secure preview and multipart
+framing must fit together in one request. The API has no separate preview size limit.
+For larger previews or a higher `MAX_FILE_BYTES`, check the combined request size and adjust
+the upload limit here and at every upstream proxy as needed. Other paths allow 1 MiB. See the
 [Nginx request body limit](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size).
 
 By default the API allows 1,000 originals and 1 GiB per transfer. Standard and Secure
@@ -442,15 +336,19 @@ and edge TLS in Cloudflare, and retain HTTPS between Cloudflare and the origin.
 
 ## Deployment
 
-These steps update an existing installation. Build both projects from compatible revisions.
+These steps update an existing installation. Build both projects at version 2.0.0.
 Run each command separately and stop on any error. The local examples work with OpenSSH from
 PowerShell or Bash. Use your deployment account for the example host and run the server commands
 with the permissions needed to manage the service and files.
 
+When upgrading from `/api`, remove or replace any old `API_BASE_URL` override before building.
+Stage the [Nginx site](#copy-the-nginx-site) and save the current Cloudflare cache rules. Ensure
+the cache bypass covers `/api/v2/*` before the switch.
+
 ### Validate Nginx
 
-On the server, check the site configuration before first use and after every edit. When the
-syntax check succeeds, reload Nginx and verify both the origin and public responses.
+The [site installation steps](#copy-the-nginx-site) include this check. After any subsequent
+edit, run it on the server from `/etc/nginx/conf.d` and verify both the origin and public responses.
 
 ```bash
 nginx -t && systemctl reload nginx
@@ -537,6 +435,10 @@ After confirming the API started, switch the site directories on the server. Kee
 cd /var/www/snapcopy && mv -T ui ui.previous && mv -T ui.next ui
 ```
 
+During the same maintenance window, [install, validate and reload the staged Nginx site](#copy-the-nginx-site).
+Keep the site in maintenance until the direct API and public `/api/v2` checks pass in both
+sharing modes. If validation fails, restore the matching builds and proxy settings together.
+
 ## Verify and roll back
 
 ### API and transfer access
@@ -559,8 +461,10 @@ Use disposable test data and separate sender and recipient browser sessions.
 1. Upload two files at different times in each sharing mode. Check the previews and download
    both. In Secure Share, unlock with the separate key, relock, then unlock again. Check a mobile
    device for memory use and timing.
-2. In the browser's Network panel check `HEAD /api/transfer/:uuid` and
-   `HEAD /api/secure/transfer/:uuid` for active test transfers. Verify the same status and headers
+2. In both modes, upload a file over the configured file limit. In the browser's Network panel,
+   confirm the upload POST returns `413` and the app reports the rejection without retrying.
+   Check `HEAD /api/v2/transfer/:uuid` and
+   `HEAD /api/v2/secure/transfer/:uuid` for active test transfers. Verify the same status and headers
    through Cloudflare. Repeating a check must leave the transfer deadline unchanged.
 3. Check that a later successful sender upload extends transfer access without moving the first
    file's expiration. Confirm recipient reads and rejected requests never extend access.
@@ -573,7 +477,7 @@ Run the following Bash checks from the local `snap-copy-web` checkout containing
 browser build.
 
 ```bash
-for path in / /index.html /index.csr.html /privacy-policy /privacy-policy/ /privacy-policy/index.html /download/deployment-check /social-preview.jpg /api/deployment-check; do
+for path in / /index.html /index.csr.html /privacy-policy /privacy-policy/ /privacy-policy/index.html /download/deployment-check /social-preview.jpg /api/v2/deployment-check; do
   curl --silent --show-error --max-time 30 --dump-header - --output /dev/null "https://snapcopy.cc$path"
 done
 ```
@@ -617,8 +521,7 @@ Compare origin responses with the public responses before and after purging the 
 Cloudflare. A fresh query-string URL can help diagnose a stale edge copy, but verify the canonical
 URL before declaring the rollout complete. With browser caching enabled in DevTools, visit the
 homepage twice and confirm that hashed assets come from memory or disk cache on the second visit.
-Rerun Lighthouse after the purge and confirm first-party hashed assets no longer appear under
-**Use efficient cache lifetimes**. Inspect any remaining provider-controlled resources separately.
+Rerun Lighthouse after the purge and confirm first-party hashed assets no longer appear under **Use efficient cache lifetimes**. Inspect any remaining provider-controlled resources separately.
 
 Fetch each HTML path twice and confirm the `script-src` nonce changes between responses. HTML
 should have no ETag and should remain uncached at Cloudflare (`DYNAMIC` or `BYPASS`).
@@ -648,7 +551,7 @@ done
 ```
 
 | URL                            | Content type       | What to verify                                                                                                                      |
-| ------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+|--------------------------------|--------------------|-------------------------------------------------------------------------------------------------------------------------------------|
 | `/.well-known/security.txt`    | UTF-8 plain text   | `mailto:support@snapcopy.cc`, English, the public canonical URL and a future expiry                                                 |
 | `/robots.txt`                  | UTF-8 plain text   | Public sitemap URL                                                                                                                  |
 | `/sitemap.xml`                 | `application/xml`  | Homepage URL                                                                                                                        |
@@ -708,17 +611,16 @@ Lighthouse run should no longer show requests for the former `inline-*.js` start
    previous `dist`, `package.json`, `package-lock.json` and `node_modules` together from
    `/opt/snapcopy/api.previous/`. Preserve both upload roots and the server's `.env`.
 2. Move the failed site aside and restore the entire `/var/www/snapcopy/ui.previous` directory
-   as `/var/www/snapcopy/ui`. Restore the matching service settings if they changed. Start
-   `snapcopy-api` and rerun the API and browser checks.
-3. If Nginx changed, restore its saved configuration and run
-   `nginx -t && systemctl reload nginx`. Purge affected Cloudflare URLs and confirm the public
-   headers. Existing browser cache lifetimes still apply, so keep using a new hashed filename
-   whenever an asset changes.
+   as `/var/www/snapcopy/ui`. Restore the matching service settings if they changed.
+3. Restore any changed Cloudflare cache rules and [restore the previous Nginx site](#copy-the-nginx-site)
+   if it changed. Start `snapcopy-api` and purge affected Cloudflare URLs. Rerun the API, browser
+   and public header checks for both modes with the restored build's API prefix. Existing browser
+   cache lifetimes still apply, so keep using a new hashed filename whenever an asset changes.
 
 ## Local checks
 
 With Node.js 22 or newer, run the following from the `snap-copy-ops` checkout. The tests inspect
-the examples and links in this guide without contacting the site. Validate the actual Nginx
+the linked configuration files and this guide without contacting the site. Validate the actual Nginx
 installation and certificate paths on the target host with `nginx -t` before reloading.
 
 ```bash

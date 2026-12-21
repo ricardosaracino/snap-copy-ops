@@ -1,5 +1,6 @@
 .env
 .env.*
+!/config/.env.example
 *.pem
 *.key
 *.p12
