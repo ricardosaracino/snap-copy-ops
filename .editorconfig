@@ -1,0 +1,19 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 2
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.mjs]
+max_line_length = 100
+ij_javascript_force_semicolon_style = true
+ij_javascript_use_semicolon_after_statement = true
+ij_javascript_spaces_within_imports = true
+ij_javascript_spaces_within_object_literal_braces = true
+
+[*.md]
+max_line_length = off
