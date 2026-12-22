@@ -4,7 +4,8 @@
 [Nginx](#nginx-reference-configuration) · [Deployment](#deployment) ·
 [Verification and rollback](#verify-and-roll-back) · [Privacy Policy](#privacy-policy) · [License](#license)
 
-This guide covers the production deployment of [Snap Copy](https://snapcopy.cc/) [2.0.0](VERSION).
+This guide covers the [2.0.0](VERSION) production configuration for [Snap Copy](https://snapcopy.cc/)
+and the 2.0.1 web and API builds.
 The [web app](https://github.com/ricardosaracino/snap-copy-web) and
 [API](https://github.com/ricardosaracino/snap-copy-api) repositories contain the application code,
 local setup instructions and example environment files. Build each component in its own checkout.
@@ -28,16 +29,23 @@ build and sends requests under `/api/v2/` to the NestJS service on the same host
 | API working directory                     | `/opt/snapcopy/api`               |
 | [API settings](#copy-the-api-environment) | `/opt/snapcopy/api/.env`          |
 
-**Check compatibility before upgrading.** This guide covers Standard Share and Secure Share v2.
-Use matching web and API builds. Before switching from an older transfer format, stop accepting
-new transfers and let active ones expire. The API does not migrate earlier encrypted manifests or
-object directories. Older Standard transfers without a valid `access.json` return `404`, preview
-paths have changed and non-UUID links no longer work.
+**Upgrading from 2.0.0 to 2.0.1.** Keep the existing `/api/v2` proxy, storage roots and API
+environment. This update adds [public transfer settings](#public-transfer-settings), upload error
+codes and per-file metadata in upload responses. Uploads and listings now identify files by
+`slug` in both modes. Existing file URLs and stored names stay valid. Confirm that client builds
+read `slug` before rollout. Switch the API and web app during the same maintenance window.
+The new web build also needs the file's `expiresAt` from the upload response to enable sharing.
+
+**Upgrading from before 2.0.0.** Stop accepting new transfers and let active ones expire before
+switching formats. The API does not migrate earlier encrypted manifests or object directories.
+Older Standard transfers without a valid `access.json` return `404`, preview paths have changed
+and non-UUID links no longer work.
 
 ## Web build
 
 Set the following value in `snap-copy-web/.env` or the build shell. It is the default for both
-sharing modes. Shell values take precedence. Rebuild the app after changing it.
+sharing modes. Shell values take precedence. An empty value sends requests to the site root,
+so remove any blank override before building. Rebuild the app after changing the value.
 
 ```dotenv
 API_BASE_URL=/api/v2
@@ -46,26 +54,28 @@ API_BASE_URL=/api/v2
 Standard Share uses `/api/v2`, Secure Share uses `/api/v2/secure` and support requests use
 `/api/v2/mail`. Nginx removes the `/api/v2` prefix before forwarding requests. Share links
 still open the web app at `/download/:uuid` or `/secure/download/:uuid`. The API base URL goes
-into public JavaScript. Keep token values, mail settings, file limits and retention settings
-on the server.
+into public JavaScript. Keep credentials and mail settings on the server. Configure transfer
+limits and retention in the API environment only.
 
 ### CORS and transfer headers
 
-The same-origin configuration needs no CORS changes. The API exposes `Transfer-Expires-At`
-and `Date` on active transfer responses.
-Keep the upstream `Date` and `Transfer-Expires-At` headers intact, including on `HEAD` responses.
+The same-origin configuration needs no CORS changes. Keep the API's `Date` and
+`Transfer-Expires-At` headers intact on active transfers, including on `HEAD` responses.
 The browser uses them to check transfer access. It reads each file's own `expiresAt` separately.
+Preserve `Content-Length` for download progress and `Content-Disposition` for Standard filenames.
 
 If you use a separate origin, build with its full API URL and allow it in the document CSP's
 `connect-src`. Configure the API or reverse proxy to allow the specific web origin, handle
 `OPTIONS` preflights, allow `GET`, `HEAD`, `POST`, `PUT` and `DELETE`, and accept the request
-headers the app uses, including `Authorization` and `Content-Type`. Preserve the exposed response
-headers. Exposing headers alone does not grant cross-origin access.
+headers the app uses, including `Authorization` and `Content-Type`. Expose `Content-Disposition`
+alongside `Transfer-Expires-At` and `Date`. Exposing headers alone does not grant cross-origin access.
 
 ## API environment
 
-Run `node dist/main.js` with `WorkingDirectory=/opt/snapcopy/api` and `NODE_ENV=production`
-in the `snapcopy-api` systemd unit. Check the Node.js requirements for the
+Run one `node dist/main.js` process with `WorkingDirectory=/opt/snapcopy/api` and
+`NODE_ENV=production` in the `snapcopy-api` systemd unit. Both storage roots share in-memory
+limits, transfer locks and a cleanup job. Stop the old process before starting its replacement.
+Check the Node.js requirements for the
 [web build](https://github.com/ricardosaracino/snap-copy-web#getting-started) and the
 [API](https://github.com/ricardosaracino/snap-copy-api#local-development).
 Keep the API port private. The service takes a port number, so check the host firewall and
@@ -103,7 +113,8 @@ cd /opt/snapcopy/api &&
   systemctl restart snapcopy-api
 ```
 
-Run the [API and transfer checks](#api-and-transfer-access) for Standard and Secure Share.
+Check the [public settings](#verify-public-settings) and run the
+[API and transfer checks](#api-and-transfer-access) for Standard and Secure Share.
 If startup or verification fails, restore the backup on the server from `/opt/snapcopy/api`
 and repeat the checks.
 
@@ -125,20 +136,52 @@ sending domain and a working support mailbox.
 
 ### API settings
 
-- Give the service account access to both storage directories. Use owner-only permissions (`0700`) and keep the directories separate, outside the public web root and build directories,
-  with no symlinks in their paths. Set `WEB_ROOT` to the actual static directory.
+- Give the service account access to both storage directories. Use owner-only permissions
+  (`0700`) and keep the directories separate, outside the public web root and build directories,
+  with no symlinks in their paths. Set `WEB_ROOT` to the actual static directory. Preserve file
+  modification times when moving uploads because they determine file expiry.
 - Reserve space for metadata, temporary files, deployments and other applications. Both modes
   share the storage and concurrency limits. Before upgrading, move any custom budget from
   `SECURE_STORAGE_BYTES` to `MAX_STORAGE_BYTES`. The API ignores the old variable and defaults
   to 10 GiB across both modes.
-- Set retention in minutes. Each file expires independently after upload completion. Successful
-  sender operations can extend transfer access. Failed requests, recipient activity and status
-  checks do not renew access. Expired files become unavailable before periodic cleanup removes them.
+- Set retention in whole minutes. It determines each file's lifetime from upload completion
+  and the initial sender deadline. Successful sender operations can renew access for an hour
+  or the configured period if longer, without extending earlier files. Failed requests,
+  recipient activity and status checks do not renew access. Expired files become unavailable
+  before periodic cleanup removes them.
+  If you change the production retention period, review the one-hour wording in the web app,
+  privacy policy, metadata and `llms.txt`.
 - If you change `PORT`, update both upstream URLs and the verification commands. When increasing
   `MAX_FILE_BYTES`, check the body limit at each proxy, including the CDN.
 
 See the [API configuration table](https://github.com/ricardosaracino/snap-copy-api#configuration)
 for defaults and validation rules.
+
+### Public transfer settings
+
+The API is the source of truth for both sharing modes. Nginx forwards
+`GET /api/v2/environment` to `GET /environment` using the existing proxy. The request has no
+body and needs no credentials. Expect HTTP 200, `Cache-Control: no-store` and a JSON object
+containing exactly these four positive integers.
+
+| JSON field               | API setting                | Template value | Meaning                                      |
+|--------------------------|----------------------------|---------------:|----------------------------------------------|
+| `maxFileBytes`           | `MAX_FILE_BYTES`           |      100000000 | Original file bytes before encryption        |
+| `maxFilesPerTransfer`    | `MAX_FILES_PER_TRANSFER`   |           1000 | Number of originals in one transfer          |
+| `maxTransferBytes`       | `MAX_TRANSFER_BYTES`       |     1073741824 | Stored bytes including previews and manifest |
+| `uploadRetentionMinutes` | `UPLOAD_RETENTION_MINUTES` |             60 | File lifetime from upload completion         |
+
+Keep paths, credentials, storage usage and server capacity out of the response. After changing
+settings, restart the API and [verify the public values](#verify-public-settings). Open a fresh
+web page to pick up the changes. The browser requests settings once per page load, including on
+direct download links. It keeps them across route changes and starts uploads without waiting.
+The request times out after five seconds. Prerendering makes no settings request.
+
+With valid settings the browser can skip an original over the file limit or a file that cannot
+fit in a transfer by itself. Secure Share includes encryption overhead in the transfer size check.
+If settings are unavailable or invalid when a file reaches the front of the queue, the browser
+sends it to the API. The API checks every request against the active limits and available storage.
+File and transfer deadlines still come from `expiresAt` and `Transfer-Expires-At`.
 
 ## Rocky Linux 9
 
@@ -195,7 +238,8 @@ cd /etc/nginx/conf.d &&
   nginx -t && systemctl reload nginx
 ```
 
-Check the [public site](#public-site) and [both sharing modes](#api-and-transfer-access).
+Check the [public settings](#verify-public-settings), [public site](#public-site) and
+[both sharing modes](#api-and-transfer-access).
 If validation, reload or verification fails, restore the previous site on the server from
 `/etc/nginx/conf.d` and repeat the checks. On first installation, move the failed file back
 to `snapcopy.conf.next` instead of restoring a backup, then test and reload.
@@ -210,23 +254,30 @@ Apply the [validation and reload steps](#validate-nginx) before switching to a b
 CSP nonces. Exclude all HTML entry points from third-party script injection, analytics and
 session recording. A visitor can switch to Secure Share without loading another document.
 
-The homepage and privacy policy serve their prerendered HTML, and direct download URLs get the client
-shell. Nginx forwards `/api/v2/transfer/:uuid` as `/transfer/:uuid` and
+The homepage and privacy policy serve their prerendered HTML. Direct requests for `/secure`,
+`/download/:uuid` and `/secure/download/:uuid` use the `index.csr.html` client shell.
+Nginx forwards `/api/v2/transfer/:uuid` as `/transfer/:uuid` and
 `/api/v2/secure/transfer/:uuid` as `/secure/transfer/:uuid`. Requests under `/api/` that omit
 the version or specify an unsupported version return `404` without serving the web app. Nginx streams
-uploads and downloads, forwards the `Authorization` header and preserves API errors
-and cache headers. Allow `HEAD` through the proxy and CDN so status checks reach the API.
+uploads and downloads and forwards the `Authorization` header. Keep `proxy_ignore_client_abort off`
+so Nginx closes the upstream connection when it detects a cancelled upload. Allow `HEAD`
+through the proxy and CDN so status checks reach the API.
 Keep `Date` and `Transfer-Expires-At` on responses for active transfers. Whole-transfer
 deletion at `DELETE /api/v2/transfer/:uuid` and `DELETE /api/v2/secure/transfer/:uuid` leaves no
 deadline. Keep Cloudflare caching disabled for `/api/v2/*` and configure
 the origin to accept client IPs only from trusted proxies before forwarding `$remote_addr`.
 
 The 102 MiB request limit applies to `/api/v2/upload/:uuid` and `/api/v2/secure/upload/:uuid`.
-The API checks the multipart request length and the incoming bytes independently. It allows
-64 KiB for framing above the Standard file limit or Secure transfer limit, subject to available
-storage. Keep request buffering disabled so the API can return `413` before the upload finishes.
-The default 100,000,000-byte file, encryption overhead, optional Secure preview and multipart
-framing must fit together in one request. The API has no separate preview size limit.
+The API checks `Content-Length` and counts incoming bytes independently. For the whole multipart
+request, Standard uses the smaller of the file and transfer limits. Secure uses the transfer
+limit because the request can include a preview. Both modes cap the payload at available storage
+and allow another 64 KiB for framing. This allowance does not increase file or storage limits.
+Keep request buffering disabled so the API can return `413` before the upload finishes.
+
+The web app caps each Secure preview at 1 MiB before encryption. Each encrypted part adds
+a 24-byte header and 17 bytes per 1 MiB chunk. With the default 100,000,000-byte original,
+a full preview and 64 KiB for framing, allow 101,115,809 bytes per request. This fits the
+Nginx limit of 102 MiB (106,954,752 bytes). The API has no separate preview size limit.
 For larger previews or a higher `MAX_FILE_BYTES`, check the combined request size and adjust
 the upload limit here and at every upstream proxy as needed. Other paths allow 1 MiB. See the
 [Nginx request body limit](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size).
@@ -234,6 +285,22 @@ the upload limit here and at every upstream proxy as needed. Other paths allow 1
 By default the API allows 1,000 originals and 1 GiB per transfer. Standard and Secure
 share 10 GiB of storage, 16 simultaneous uploads and 10,000 active transfers. Configure these
 limits in the API environment. Each request uploads one original.
+
+The shared proxy uses [`expires off`](https://nginx.org/en/docs/http/ngx_http_headers_module.html#expires)
+to preserve the API's `Cache-Control: no-store` on settings and transfers.
+Nginx [hides the upstream copy](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_hide_header)
+of `X-Content-Type-Options` because the server already sends `nosniff` on every response.
+Keep `proxy_intercept_errors off` and preserve the API status and JSON body through Cloudflare.
+Transfer creation and uploads can include an optional top-level `code` for more specific feedback.
+The web app uses the HTTP status for retries and falls back to a status-based message when
+settings or a matching code are missing. A proxy can return its own `413` before the API sees
+the request. Check the request size at each hop if the expected API response is missing.
+
+| HTTP | Possible API codes                                                                |
+|------|-----------------------------------------------------------------------------------|
+| 400  | `FILENAME_TOO_LONG`                                                               |
+| 413  | `FILE_TOO_LARGE`, `TRANSFER_TOO_LARGE`, `FILE_COUNT_EXCEEDED`, `STORAGE_FULL`     |
+| 503  | `UPLOAD_LIMIT_REACHED`, `TRANSFER_LIMIT_REACHED`                                  |
 
 `expires -1` gives all HTML files and the metadata files (`security.txt`, `robots.txt`, `sitemap.xml`,
 `llms.txt`, `ard.json`, and `assetlinks.json`) `Cache-Control: no-cache` so clients revalidate after
@@ -336,7 +403,12 @@ and edge TLS in Cloudflare, and retain HTTPS between Cloudflare and the origin.
 
 ## Deployment
 
-These steps update an existing installation. Build both projects at version 2.0.0.
+These steps update an existing installation. Build the API and web app at version 2.0.1.
+When upgrading from 2.0.0, keep the server's API `.env` and the existing `/api/v2` routes.
+The settings endpoint needs no new variable or dedicated Nginx location. You can apply the
+[Nginx header and cancellation changes](#copy-the-nginx-site) separately. A graceful reload
+leaves the API running.
+
 Run each command separately and stop on any error. The local examples work with OpenSSH from
 PowerShell or Bash. Use your deployment account for the example host and run the server commands
 with the permissions needed to manage the service and files.
@@ -360,13 +432,16 @@ deployment left one behind, inspect it and archive it outside the site before co
 
 ### Deploy the API
 
-From the local `snap-copy-api` checkout, install locked dependencies and stage the compiled app
-and package files. The Nest CLI's `npm run deploy` command targets Mau and is separate from this
-Droplet workflow.
+From the local `snap-copy-api` checkout, install locked dependencies and run the release checks.
+`npm run check` finishes with the production build. Set `FFMPEG_PATH` in the shell if FFmpeg
+is outside `PATH` and confirm the video tests run when deploying video preview support.
+Review the dependency audit before staging the build. The Nest CLI's `npm run deploy` command
+targets Mau and is separate from this Droplet workflow.
 
 ```bash
 npm ci
-npm run build
+npm run check
+npm audit
 ssh root@ssh.snapcopy.cc 'mkdir /opt/snapcopy/api.next'
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api.next/
 ```
@@ -388,13 +463,15 @@ stopping the API for a coordinated upgrade.
 ### Deploy the web app
 
 From the local `snap-copy-web` checkout, confirm the [build setting](#web-build) and run the
-production build. Its postbuild step validates the CSP placeholders. Stage the complete browser
-directory, including `.well-known`, the privacy page, worker, bundles and source maps. Copying the
-directory by name preserves hidden files. A shell wildcard such as `browser/*` can omit them.
+release checks. `npm run check` runs the formatter in check mode, both linters, configuration
+tests and unit tests. It then builds the site and validates the CSP placeholders. Stage the
+complete browser directory, including `.well-known`, the privacy page, worker, bundles and
+source maps. Copying the directory by name preserves hidden files. A shell wildcard such as
+`browser/*` can omit them.
 
 ```bash
 npm ci
-npm run build
+npm run check
 scp -r dist/snap-copy-web/browser root@ssh.snapcopy.cc:/var/www/snapcopy/ui.next
 ```
 
@@ -404,6 +481,10 @@ read the files and traverse the directories, including under the host's SELinux 
 ```bash
 cd /var/www/snapcopy/ui.next
 test -f index.html && test -f index.csr.html && test -f privacy-policy/index.html
+test -f llms.txt && test -f robots.txt && test -f sitemap.xml
+test -f favicon.ico && test -f icon.svg && test -f icon.png
+test -f snap-scrape.svg && test -f social-preview.jpg
+test -f worker-*.js
 test -f .well-known/security.txt && test -f .well-known/assetlinks.json && test -f .well-known/ard.json
 ```
 
@@ -428,25 +509,50 @@ cd /opt/snapcopy &&
   systemctl status snapcopy-api --no-pager
 ```
 
-After confirming the API started, switch the site directories on the server. Keep both
-`.previous` directories until verification is complete.
+After confirming the API started, [check its public settings](#verify-public-settings) on
+loopback. If the existing proxy already serves `/api/v2`, check the public endpoint too.
+Then switch the site directories on the server. Keep both `.previous` directories until
+verification is complete. Use the matching web build for the [upload and listing checks](#api-and-transfer-access).
+An older build may expect the previous file identifier field.
 
 ```bash
 cd /var/www/snapcopy && mv -T ui ui.previous && mv -T ui.next ui
 ```
 
-During the same maintenance window, [install, validate and reload the staged Nginx site](#copy-the-nginx-site).
-Keep the site in maintenance until the direct API and public `/api/v2` checks pass in both
-sharing modes. If validation fails, restore the matching builds and proxy settings together.
+If the proxy configuration changed, [apply the staged Nginx site](#copy-the-nginx-site)
+during the same maintenance window. Keep the site in maintenance until the direct API and public
+`/api/v2` checks pass in both sharing modes. If validation fails, restore the matching builds
+and proxy settings together.
 
 ## Verify and roll back
 
+### Verify public settings
+
+On the Droplet, run the first check from `/opt/snapcopy/api` after the API starts.
+
+```bash
+curl --fail --silent --show-error --max-time 10 --include http://127.0.0.1:3000/environment
+```
+
+From the local `snap-copy-ops` checkout, run the same check through the public proxy.
+
+```bash
+curl --fail --silent --show-error --max-time 10 --include https://snapcopy.cc/api/v2/environment
+```
+
+Compare both responses with the [four public settings](#public-transfer-settings) and the
+effective service configuration, including any systemd overrides. Check for HTTP 200,
+`application/json` and `Cache-Control: no-store` at both hops. After updating Nginx, verify
+the public response includes `X-Content-Type-Options: nosniff` exactly once. If loopback works
+but the public URL returns HTML or `404`, check the proxy route. If the response is cached,
+check the Cloudflare bypass for `/api/v2/*`. Keep the full server environment out of diagnostics.
+
 ### API and transfer access
 
-On the server, check startup and send read-only requests for an unused UUID. Both status
-checks should return `404`. A missing transfer is expected. A connection error or `502`
-requires investigation. For a positive test, repeat with an active test transfer in its own
-mode and check for `204`, `Date`, `Transfer-Expires-At` and `Cache-Control: no-store`.
+On the server in `/opt/snapcopy/api`, check startup and send read-only requests for an unused
+UUID. Both checks should return `404`. A connection error or `502` requires investigation.
+For a positive test, repeat with an active test transfer in its own mode and check for
+`204`, `Date`, `Transfer-Expires-At` and `Cache-Control: no-store`.
 
 ```bash
 systemctl status snapcopy-api --no-pager
@@ -456,20 +562,55 @@ curl --silent --show-error --head --max-time 10 "http://127.0.0.1:3000/transfer/
 curl --silent --show-error --head --max-time 10 "http://127.0.0.1:3000/secure/transfer/$id"
 ```
 
-Use disposable test data and separate sender and recipient browser sessions.
+Use disposable test data and separate sender and recipient browser sessions. Repeat the following
+checks in Standard Share and Secure Share. Keep links, transfer IDs, keys and tokens out of
+diagnostics.
 
-1. Upload two files at different times in each sharing mode. Check the previews and download
-   both. In Secure Share, unlock with the separate key, relock, then unlock again. Check a mobile
-   device for memory use and timing.
-2. In both modes, upload a file over the configured file limit. In the browser's Network panel,
-   confirm the upload POST returns `413` and the app reports the rejection without retrying.
-   Check `HEAD /api/v2/transfer/:uuid` and
-   `HEAD /api/v2/secure/transfer/:uuid` for active test transfers. Verify the same status and headers
-   through Cloudflare. Repeating a check must leave the transfer deadline unchanged.
-3. Check that a later successful sender upload extends transfer access without moving the first
-   file's expiration. Confirm recipient reads and rejected requests never extend access.
-4. Delete a test file as the sender. Check that expired files are unavailable even before cleanup
-   and that expired transfers return `404`. Keep real links, keys and tokens out of diagnostics.
+1. Upload a small image. In the sender's Network panel, inspect `POST /api/v2/upload/:uuid` or
+   `POST /api/v2/secure/upload/:uuid`. Expect HTTP 200 and one object with `slug`,
+   `filename`, `size`, `expiresAt`, `thumbnailUrl` and `thumbnailLargeUrl`. Confirm **Completed**
+   and the local expiration time appear immediately. The sender should make no requests to
+   either download endpoint, including on retry.
+2. Start a second file. Throttle the connection if needed. While uploading, Share should show a
+   spinner and stay disabled. Select **Cancel** during the second upload. You can share the first
+   file while paused once any Secure manifest is saved. **Continue** should restart only the
+   interrupted file and proceed through the queue.
+3. Once both files are available, open the QR link on a second device. Match the first upload
+   to its entry in the recipient's `files` array by `slug`. Verify that download and preview
+   requests use the same slug unchanged. Check the displayed filenames. On mobile, check memory
+   use and timing. In Secure Share, unlock
+   with the separately shared key, select **Relock** and unlock again. Download one file, then
+   select **Download** to save the remaining checked files. Compare the saved bytes with the
+   originals. Repeating a completed selection should ask for confirmation.
+4. Check `HEAD /api/v2/transfer/:uuid` and `HEAD /api/v2/secure/transfer/:uuid` with active
+   transfers in their respective modes. Verify the same status and headers through Cloudflare.
+   Repeating a check, reading as a recipient or rejecting an upload must leave the transfer
+   deadline unchanged. A later successful upload can extend access without moving the first
+   file's expiry.
+5. Cancel a removal confirmation and verify no `DELETE` was sent. Start a third upload, pause
+   it and confirm **Delete All**. Expect one `DELETE /upload/:uuid/:slug` per
+   completed file under the mode's API base, from the bottom of the list up. Pending and failed
+   uploads clear locally. A missing file (`404`) counts as removed. Other failures leave the
+   affected rows available for retry. The web app leaves the transfer open for new uploads.
+6. Let a separate test file expire. Check that the API stops serving the original and its preview
+   before cleanup removes them. An expired transfer should return `404` on the status check.
+
+#### Upload rejections
+
+In staging, use small disposable files and a file limit low enough to exercise the API within
+the proxy body limits. Check the browser's Network panel in both modes.
+
+- **Settings loaded.** After the public settings request succeeds, select an oversized file
+  followed by a small one. The browser should skip the oversized file before upload or
+  encryption, explain the rejection and send the small file.
+- **Settings unavailable.** Block only `/api/v2/environment` in the test browser before reloading
+  the page. Repeat the selection. The oversized file should now reach the API and return `413`
+  without an automatic retry. The browser can finish sending the body before reporting the
+  response. Verify the rejected file is absent from the listing and the small file succeeds.
+- **Server feedback.** Remove the block and reload. With a low test file-count limit, exceed
+  the count using distinct small files. Expect `413` with `code: FILE_COUNT_EXCEEDED` and a
+  message showing the configured count. Restore any changed staging settings, restart the API
+  and [check the effective values](#verify-public-settings) again.
 
 ### Public site
 
@@ -477,15 +618,23 @@ Run the following Bash checks from the local `snap-copy-web` checkout containing
 browser build.
 
 ```bash
-for path in / /index.html /index.csr.html /privacy-policy /privacy-policy/ /privacy-policy/index.html /download/deployment-check /social-preview.jpg /api/v2/deployment-check; do
+for path in / /index.html /index.csr.html /privacy-policy /privacy-policy/ /privacy-policy/index.html \
+  /secure /download/deployment-check /secure/download/deployment-check \
+  /social-preview.jpg /api/v2/deployment-check; do
   curl --silent --show-error --max-time 30 --dump-header - --output /dev/null "https://snapcopy.cc$path"
 done
 ```
 
-The first seven paths should return HTTP 200 with HTML and `Cache-Control: no-cache`. The preview
+The first nine paths should return HTTP 200 with HTML and `Cache-Control: no-cache`. The preview
 should return HTTP 200 as `image/jpeg` with `Cache-Control: no-cache`, and the API check should return
 HTTP 404. Check that all six security headers are present, including on the API error. The sample
-download URL checks the client shell, so you don't need an existing file group.
+download URLs check the client shell without using real transfers. Check the raw HTML for
+`/secure` and both download paths. Each should have `noindex, nofollow` and omit the canonical
+link and `og:url`.
+
+Check that Open Graph, Twitter and the WebApplication JSON-LD all reference the same
+1200 × 630 JPEG at `https://snapcopy.cc/social-preview.jpg`. Verify the SVG browser icon,
+ICO fallback, PNG Apple touch icon and Snap Scrape footer image against the staged build.
 
 Check the origin directly with both `Accept-Encoding: gzip` and `Accept-Encoding: identity`.
 HTML and hashed JavaScript/CSS responses over 1 KiB should return `Content-Encoding: gzip` for the
@@ -531,8 +680,9 @@ Check compressed responses with `curl --compressed` as well as uncompressed resp
 Repeat an HTML request with its previous `Last-Modified` value in `If-Modified-Since`. It should
 return HTTP 200 with a fresh nonce and body.
 
-In a fresh browser session, check the homepage, privacy policy, and direct download URLs for
-injected scripts and CSP violations. From each entry point, switch modes and select Home.
+In a fresh browser session, check the homepage, privacy policy, `/secure` and direct download
+URLs in both modes for injected scripts and CSP violations. From each entry point, switch
+modes and select the Snap Copy logo.
 Verify that the document stays loaded, no third-party scripts run, and a secure upload succeeds.
 The privacy policy's raw HTML should include its title, policy sections, and canonical URL even
 before JavaScript runs. Opening and closing the Privacy Policy dialog on this page should preserve
@@ -554,7 +704,7 @@ done
 |--------------------------------|--------------------|-------------------------------------------------------------------------------------------------------------------------------------|
 | `/.well-known/security.txt`    | UTF-8 plain text   | `mailto:support@snapcopy.cc`, English, the public canonical URL and a future expiry                                                 |
 | `/robots.txt`                  | UTF-8 plain text   | Public sitemap URL                                                                                                                  |
-| `/sitemap.xml`                 | `application/xml`  | Homepage URL                                                                                                                        |
+| `/sitemap.xml`                 | `application/xml`  | Canonical HTTPS URLs for the homepage and privacy policy only                                                                       |
 | `/llms.txt`                    | UTF-8 plain text   | Starts with `# Snap Copy` and passes the [Lighthouse audit](https://developer.chrome.com/docs/lighthouse/agentic-browsing/llms-txt) |
 | `/.well-known/ard.json`        | `application/json` | Entry for `https://snapcopy.cc/` and a matching `rel="ard"` link in each HTML entry point                                           |
 | `/.well-known/assetlinks.json` | `application/json` | Android package, relation and signing certificate fingerprint                                                                       |
@@ -610,12 +760,20 @@ Lighthouse run should no longer show requests for the former `inline-*.js` start
    Move the failed build artifacts into a separate directory for investigation. Restore the
    previous `dist`, `package.json`, `package-lock.json` and `node_modules` together from
    `/opt/snapcopy/api.previous/`. Preserve both upload roots and the server's `.env`.
-2. Move the failed site aside and restore the entire `/var/www/snapcopy/ui.previous` directory
-   as `/var/www/snapcopy/ui`. Restore the matching service settings if they changed.
+2. If the web build was switched, move the failed site aside and restore the entire
+   `/var/www/snapcopy/ui.previous` directory as `/var/www/snapcopy/ui`. Restore the matching
+   service settings if they changed.
 3. Restore any changed Cloudflare cache rules and [restore the previous Nginx site](#copy-the-nginx-site)
    if it changed. Start `snapcopy-api` and purge affected Cloudflare URLs. Rerun the API, browser
    and public header checks for both modes with the restored build's API prefix. Existing browser
    cache lifetimes still apply, so keep using a new hashed filename whenever an asset changes.
+
+When restoring 2.0.0, keep the `/api/v2` proxy and restore the matching web build. That API
+uses the previous file identifier field and predates `GET /environment`, upload error codes
+and per-file deadlines in upload responses.
+Skip the public settings and upload metadata checks for that version. Reload both browser
+sessions and verify uploads, downloads, deletion and expiration in both modes before ending
+maintenance.
 
 ## Local checks
 

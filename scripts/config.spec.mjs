@@ -29,12 +29,34 @@ test('documents the release and its public API base', () => {
 
 test('documents one site with the same public root and upstream as the environment', () => {
   assert.deepEqual(web, { API_BASE_URL: '/api/v2' });
+  assert.ok(!('API_BASE_URL' in api));
   assert.ok(nginx.includes(`root ${api.WEB_ROOT};`));
   assert.ok(nginx.includes(`location ^~ ${web.API_BASE_URL}/ {`));
-  assert.ok(nginx.includes(`proxy_pass http://127.0.0.1:${api.PORT}/;`));
   assert.ok(nginx.includes(`proxy_pass http://127.0.0.1:${api.PORT};`));
   assert.ok(api.MAILTRAP_API_TOKEN === 'your-mailtrap-api-token', 'Use a placeholder token');
   assert.equal(api.UPLOAD_RETENTION_MINUTES, '60');
+});
+
+test('documents only the four public settings and their API template values', () => {
+  const section = readme.split('### Public transfer settings\n')[1].split('\n## ')[0];
+  const rows = section.split('\n').filter((line) => line.startsWith('|')).slice(2);
+  const settings = {
+    maxFileBytes: 'MAX_FILE_BYTES',
+    maxFilesPerTransfer: 'MAX_FILES_PER_TRANSFER',
+    maxTransferBytes: 'MAX_TRANSFER_BYTES',
+    uploadRetentionMinutes: 'UPLOAD_RETENTION_MINUTES',
+  };
+  const expected = Object.entries(settings).map(([field, key]) => {
+    const value = Number(api[key]);
+    assert.ok(Number.isSafeInteger(value) && value > 0, key);
+    return [field, key, api[key]];
+  });
+  const documented = rows.map((row) =>
+    row.replaceAll('`', '').split('|').slice(1, 4).map((cell) => cell.trim()),
+  );
+  assert.deepEqual(documented.sort(), expected.sort());
+  assert.ok(readme.includes(`http://127.0.0.1:${api.PORT}/environment`));
+  assert.ok(readme.includes(`https://snapcopy.cc${web.API_BASE_URL}/environment`));
 });
 
 test('substitutes the matching CSP nonce in each HTML entry point', () => {
@@ -52,16 +74,22 @@ test('substitutes the matching CSP nonce in each HTML entry point', () => {
   }
 });
 
-test('forwards sender credentials and the API clock without caching transfer requests', () => {
+test('keeps settings and transfers uncached and preserves API headers and errors', () => {
   const proxy = nginx.split(`location ^~ ${web.API_BASE_URL}/ {`)[1].split('location ~')[0];
+  assert.ok(nginx.includes('add_header X-Content-Type-Options "nosniff" always;'));
+  assert.doesNotMatch(proxy, /add_header|proxy_hide_header Cache-Control/i);
   for (const directive of [
+    `proxy_pass http://127.0.0.1:${api.PORT}/;`,
     'proxy_set_header Authorization $http_authorization;',
     'proxy_pass_header Transfer-Expires-At;',
     'proxy_pass_header Date;',
+    'proxy_hide_header X-Content-Type-Options;',
+    'expires off;',
     'proxy_cache off;',
     'proxy_intercept_errors off;',
     'proxy_request_buffering off;',
     'proxy_buffering off;',
+    'proxy_ignore_client_abort off;',
     'access_log off;',
   ]) {
     assert.ok(proxy.includes(directive), directive);
@@ -78,6 +106,7 @@ test('reserves the larger request body limit for both upload routes', () => {
   const upload = nginx.match(/location ~ (\S+) \{\s*client_max_body_size 102m;/);
   assert.ok(upload);
   const pattern = new RegExp(upload[1]);
+  assert.ok(!pattern.test(`${web.API_BASE_URL}/environment`));
   for (const prefix of [web.API_BASE_URL, `${web.API_BASE_URL}/secure`]) {
     assert.ok(pattern.test(`${prefix}/upload/id`));
     assert.ok(!pattern.test(`${prefix}/upload/id/file`));
@@ -87,6 +116,17 @@ test('reserves the larger request body limit for both upload routes', () => {
     assert.ok(!pattern.test(path), path);
   }
   assert.ok(nginx.includes(`rewrite ^${web.API_BASE_URL}/(.*)$ /$1 break;`));
+});
+
+test('fits the largest web upload with a Secure preview and multipart framing', () => {
+  const mib = 1024 ** 2;
+  const encryptedSize = (bytes) => bytes + 24 + 17 * Math.max(1, Math.ceil(bytes / mib));
+  const preview = mib;
+  const framing = 64 * 1024;
+  const required = encryptedSize(Number(api.MAX_FILE_BYTES)) + encryptedSize(preview) + framing;
+  const upload = nginx.match(/location ~ \S+ \{\s*client_max_body_size (\d+)m;/);
+  assert.ok(upload && Number(upload[1]) * mib >= required);
+  assert.ok(readme.includes(`${required.toLocaleString('en-US')} bytes per request`));
 });
 
 test('keeps local links and sections referenced by the app READMEs available', () => {

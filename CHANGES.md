@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Improved
+
+- Distinguish the four public transfer settings from private API capacity and credentials. Document how to verify the 2.0.1 settings and upload errors through the existing `/api/v2` proxy.
+
+### Fixed
+
+- Send `X-Content-Type-Options: nosniff` once on proxied API responses. Preserve the API's cache policy and close upstream connections when Nginx detects a cancelled request.
+
+### Technical Changes
+
+- Check the public settings table against the API template and verify that the Nginx upload limit fits the largest web file, encrypted preview and multipart framing.
+
 ## [2.0.0] - Draft
 
 ### Added
