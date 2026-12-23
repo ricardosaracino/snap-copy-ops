@@ -1,5 +1,7 @@
 # Snap Copy Ops
 
+[Cloudflare](#cloudflare) · [DigitalOcean](#digitalocean-droplet) ·
+[Mailtrap and Proton Mail](#mailtrap-and-proton-mail) · [Lighthouse](#lighthouse-and-search-console) ·
 [Web build](#web-build) · [API environment](#api-environment) · [Rocky Linux 9](#rocky-linux-9) ·
 [Nginx](#nginx-reference-configuration) · [Deployment](#deployment) ·
 [Verification and rollback](#verify-and-roll-back) · [Privacy Policy](#privacy-policy) · [License](#license)
@@ -14,8 +16,10 @@ Pushing a change here does not deploy it.
 
 ## Production layout
 
-Cloudflare sends HTTPS requests to Nginx on the Rocky Linux 9 Droplet. Nginx serves the Angular
-build and sends requests under `/api/v2/` to the NestJS service on the same host.
+Cloudflare sends HTTPS requests to Nginx on a DigitalOcean Droplet running Rocky Linux 9.
+Nginx serves the Angular build and sends requests under `/api/v2/` to NestJS on the same host.
+The API stores transfers on disk and sends Support messages through Mailtrap.
+Check the provider dashboards for active DNS, firewall and mail settings before changing them.
 
 | Component                                 | Production setting                |
 |-------------------------------------------|-----------------------------------|
@@ -40,6 +44,57 @@ The new web build also needs the file's `expiresAt` from the upload response to 
 switching formats. The API does not migrate earlier encrypted manifests or object directories.
 Older Standard transfers without a valid `access.json` return `404`, preview paths have changed
 and non-UUID links no longer work.
+
+## Cloudflare
+
+### DNS and HTTPS
+
+- Proxy `snapcopy.cc` and `www.snapcopy.cc` through Cloudflare. Keep the direct SSH and SCP host
+  `ssh.snapcopy.cc` **DNS only**. It exposes the origin address, so restrict access at the
+  [Droplet firewall](#digitalocean-droplet). See Cloudflare's [proxy status](https://developers.cloudflare.com/dns/proxy-status/)
+  and [supported ports](https://developers.cloudflare.com/fundamentals/reference/network-ports/).
+- Redirect [HTTP to HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)
+  and [`www` to the apex domain](https://developers.cloudflare.com/rules/url-forwarding/examples/redirect-www-to-root/)
+  at the edge. Preserve the path and query so links still open the right page. The
+  [Nginx site](config/snapcopy.conf) listens on port 443 for `snapcopy.cc`.
+  [Check both redirects](#public-site) after a rule change.
+- Use [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/)
+  with a valid origin certificate covering `snapcopy.cc`. Check the origin and edge certificates
+  separately. If Nginx uses [Cloudflare Origin CA](https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/),
+  browsers may reject a direct connection. Leave the web proxy enabled during origin checks.
+
+### Cache rules and HTML
+
+Set [Browser Cache TTL](https://developers.cloudflare.com/cache/how-to/edge-browser-cache-ttl/)
+to **Respect Existing Headers**. Check the effective [Cache Rules](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+for each group, including any broader rule that could override the origin.
+
+| Request                                                                         | Expected behavior                                                                                        |
+|---------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
+| All HTML, including both download routes                                        | Bypass edge caching. Each response needs a fresh [CSP nonce](#csp-compatibility) in the header and body. |
+| `/api/v2/*`, including settings and mail                                        | Bypass edge caching. Preserve transfer headers, status codes and JSON errors.                            |
+| Hashed JavaScript, CSS and media                                                | Allow caching. Keep the [one-year browser lifetime](#static-asset-caching) from Nginx.                   |
+| Fixed-name images and [public metadata](#public-metadata-and-android-app-links) | Keep `no-cache` so browsers revalidate. Serve the metadata directly without a challenge page.            |
+
+For HTML and the public settings request, look for `DYNAMIC` or `BYPASS` in
+[`CF-Cache-Status`](https://developers.cloudflare.com/cache/concepts/cache-responses/).
+A first `MISS` can still populate the cache. Repeat the same URL and investigate any `HIT`.
+After fixing a stale asset or header, [purge the affected URLs](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/)
+and repeat the [cache and nonce checks](#asset-caching-and-nonces). A purge leaves browser
+caches intact.
+
+Keep all app HTML free of injected scripts. A visitor can open Secure Share from the homepage
+or privacy policy without loading another document. If the public HTML contains extra scripts,
+check [Web Analytics](https://developers.cloudflare.com/web-analytics/get-started/) for an automatic
+beacon, [JavaScript Detections](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/)
+for challenge scripts, [Rocket Loader](https://developers.cloudflare.com/speed/optimization/content/rocket-loader/)
+for rewritten scripts and [Email Address Obfuscation](https://developers.cloudflare.com/waf/tools/scrape-shield/email-address-obfuscation/)
+for changes to the support link. Exclude app pages from those transformations. Keep the
+same-origin script policy and edge protections that leave the HTML intact.
+
+Save the previous rules before editing. A rule change needs no API restart, but a bad
+redirect or cached HTML can affect both modes immediately. If the [public checks](#public-site)
+fail, restore the changed rules, purge stale copies and retest [both modes](#api-and-transfer-access).
 
 ## Web build
 
@@ -115,6 +170,7 @@ cd /opt/snapcopy/api &&
 
 Check the [public settings](#verify-public-settings) and run the
 [API and transfer checks](#api-and-transfer-access) for Standard and Secure Share.
+If mail settings changed, [verify support email](#verify-support-email) too.
 If startup or verification fails, restore the backup on the server from `/opt/snapcopy/api`
 and repeat the checks.
 
@@ -131,8 +187,8 @@ cd /opt/snapcopy/api &&
   install -m 0600 -o snapcopy /root/snapcopy.env.next .env
 ```
 
-Replace the placeholder in the server's `.env` before starting the API. Use a verified
-sending domain and a working support mailbox.
+Replace the placeholder in the server's `.env` before starting the API. Check the
+[sending domain and support mailbox](#mailtrap-and-proton-mail).
 
 ### API settings
 
@@ -183,7 +239,79 @@ If settings are unavailable or invalid when a file reaches the front of the queu
 sends it to the API. The API checks every request against the active limits and available storage.
 File and transfer deadlines still come from `expiresAt` and `Transfer-Expires-At`.
 
+## Mailtrap and Proton Mail
+
+The **Support** dialog sends one `POST /api/v2/mail` request in either sharing mode. Nginx
+forwards it to `POST /mail`. The API calls [Mailtrap's transactional API](https://docs.mailtrap.io/email-live-sending/setup/api-integration)
+over HTTPS. Direct email to <support@snapcopy.cc> skips the web app, API and Mailtrap.
+Check both paths in Proton Mail, especially after DNS changes.
+
+| [API setting](config/.env.example)  | Purpose                                                                                                    |
+|-------------------------------------|------------------------------------------------------------------------------------------------------------|
+| `MAILTRAP_API_TOKEN`                | Server-only token with sending access to the verified domain. Use live sending credentials for production. |
+| `MAIL_FROM`                         | Verified sender. The template uses `support@snapcopy.cc`.                                                  |
+| `MAIL_TO`                           | Destination inbox. The template also uses `support@snapcopy.cc`.                                           |
+| `MAIL_SUBJECT`                      | Fixed subject line, `Snap Copy support request` by default.                                                |
+
+The visitor's address becomes `Reply-To`. The submitted subject and address appear in the
+message body. File expiry does not delete support email. The API needs no Proton password
+or SMTP credentials. Startup validates the settings locally. [Verify delivery](#verify-support-email)
+after changing the token or domain.
+
+### Mail DNS in Cloudflare
+
+Before editing DNS, save the affected records privately. Use the record names and values
+from each provider's domain settings. Keep verification and DKIM CNAMEs **DNS only**.
+
+- **Receiving mail.** Confirm how `support@snapcopy.cc` reaches Proton Mail. For a
+  [domain hosted directly by Proton](https://proton.me/support/custom-domain-cloudflare),
+  verify the domain TXT record, the support address or alias, both MX records and their
+  priorities. Create all required addresses before moving MX records. If the address
+  forwards to Proton, verify that route and its destination before changing MX.
+- **Sending mail.** Check [Mailtrap's domain verification](https://docs.mailtrap.io/general/sending-domain)
+  for the `MAIL_FROM` domain. Keep Mailtrap's verification and DKIM records alongside
+  Proton's own DKIM selectors. Verifying a sender does not require moving inbound mail.
+- **Shared policy.** Keep one SPF record per hostname and one DMARC policy at
+  `_dmarc.snapcopy.cc`. Mailtrap handles SPF through its verification record. Preserve
+  [Proton's SPF and DKIM settings](https://proton.me/support/custom-domain) for replies sent
+  from the domain. Review an existing DMARC policy before applying either provider's example.
+
 ## Rocky Linux 9
+
+### DigitalOcean Droplet
+
+Check the Rocky Linux host firewall and any
+[DigitalOcean Cloud Firewalls](https://docs.digitalocean.com/products/networking/firewalls/how-to/configure-rules/)
+attached to the Droplet. Review IPv4 and IPv6 where enabled. Keep an existing SSH session
+open until a second session succeeds after any change.
+
+| Traffic        | What to check                                                                                                                                                             |
+|----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| HTTPS to Nginx | Restrict TCP 443 to [Cloudflare's IP ranges](https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/).                                           |
+| SSH and SCP    | Restrict the SSH port to trusted administration sources.                                                                                                                  |
+| NestJS         | Keep TCP 3000 private. Nginx connects to `127.0.0.1:3000`.                                                                                                                |
+| Outbound       | Allow DNS and HTTPS for Mailtrap and package downloads. [SMTP restrictions](https://docs.digitalocean.com/products/droplets/details/limits/) do not affect the HTTPS API. |
+
+Nginx passes `$remote_addr` to the API, which limits transfer creation by client address.
+If unrelated visitors share a rate limit, check the host's
+[visitor IP configuration](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/).
+Cloudflare IP ranges are shared between customers. Authenticate origin requests before
+trusting `CF-Connecting-IP`. The site file alone does not configure that trust.
+
+Before staging an upgrade, run these read-only checks on the Droplet from `/opt/snapcopy/api`.
+Use the actual storage roots if they differ from the template.
+
+```bash
+systemctl is-active nginx snapcopy-api
+df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ui \
+  /var/lib/snapcopy/uploads /var/lib/snapcopy/secure-uploads
+```
+
+Expect both services to be active. Check free space and inodes for uploads, previews, staged
+builds and rollback copies. The API's shared storage budget covers only the two upload roots.
+If access breaks after a firewall change, restore the previous rules from the open session
+or DigitalOcean control panel. Recheck the [public site](#public-site) and
+[both sharing modes](#api-and-transfer-access).
 
 ### Optional video previews
 
@@ -279,7 +407,10 @@ a 24-byte header and 17 bytes per 1 MiB chunk. With the default 100,000,000-byte
 a full preview and 64 KiB for framing, allow 101,115,809 bytes per request. This fits the
 Nginx limit of 102 MiB (106,954,752 bytes). The API has no separate preview size limit.
 For larger previews or a higher `MAX_FILE_BYTES`, check the combined request size and adjust
-the upload limit here and at every upstream proxy as needed. Other paths allow 1 MiB. See the
+the upload limit here and at every upstream proxy as needed. Check the zone's
+[Maximum Upload Size](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/)
+against the entire request. Raising the Nginx limit alone cannot fix an edge `413`.
+Other paths allow 1 MiB. See the
 [Nginx request body limit](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size).
 
 By default the API allows 1,000 originals and 1 GiB per transfer. Standard and Secure
@@ -356,17 +487,8 @@ its separate fresh-response policy so CSP nonces match. Source-map handling and 
 headers remain unchanged. Using `expires` in these locations preserves all six server-level
 security headers on Nginx 1.20.1.
 
-Keep Cloudflare's Browser Cache TTL set to **Respect Existing Headers** and retain the HTML and
-API cache exclusions. A broad cache rule must not override the revalidation policies. Existing
-Cloudflare copies may still carry their old cache headers after an Nginx reload. Purge the affected
-static asset URLs once, then check those exact public URLs again. Purging Cloudflare does not clear
-copies already in visitors' browsers. See [Cloudflare's cache TTL guidance](https://developers.cloudflare.com/cache/how-to/edge-browser-cache-ttl/)
-and [purging by URL](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/).
-
-These are server configuration changes. Applying them does not require rebuilding or recopying
-the Angular application. The [Lighthouse cache-lifetime insight](https://developer.chrome.com/docs/performance/insights/cache)
-expects at least 30 days for cacheable subresources. This policy gives hashed assets a year while
-keeping fixed-name resources current. Third-party resources retain their provider's cache policy.
+Changing only the cache headers requires no Angular rebuild. After reloading Nginx, check the
+[Cloudflare cache rules](#cache-rules-and-html) and [Lighthouse report](#lighthouse-and-search-console).
 
 ### CSP compatibility
 
@@ -612,10 +734,46 @@ the proxy body limits. Check the browser's Network panel in both modes.
   message showing the configured count. Restore any changed staging settings, restart the API
   and [check the effective values](#verify-public-settings) again.
 
+### Verify support email
+
+For an authorized delivery test, use a test address you control and a short, recognizable
+message. Leave out transfer links, keys and personal data. These checks send real mail.
+
+1. Send a direct message to <support@snapcopy.cc> and confirm it arrives in Proton Mail.
+   If it fails, check the [inbound route](#mail-dns-in-cloudflare), forwarding destination
+   if applicable, and the inbox filters.
+2. Submit the **Support** form once. In the browser's Network panel, check for
+   `POST /api/v2/mail` and HTTP 200 with `{"sent":true}`. This confirms Mailtrap accepted
+   the request. Check [Mailtrap Email Logs](https://docs.mailtrap.io/email-live-sending/analytics/logs)
+   for the delivery event, then find the message in Proton Mail, including Spam.
+3. Check the configured subject, the submitted subject in the body and the recipient shown
+   when you select **Reply**. It should be the test address. Discard the draft.
+
+An API `400` indicates invalid form data. For an API `502` with `Unable to send support email`,
+check the sending domain, token permissions and outbound HTTPS from the Droplet. If the
+gateway returned HTML instead of the API error, check Nginx and Cloudflare first. The app
+doesn't retry automatically. Check the delivery event before resubmitting after a timeout.
+Keep message bodies, addresses and credentials out of shared diagnostics.
+
+If a change breaks delivery, restore the affected DNS records or the
+[previous API environment](#copy-the-api-environment) with a valid token. Allow for DNS
+propagation and repeat both mail checks. An API restart briefly interrupts both sharing
+modes, so [verify transfers](#api-and-transfer-access) after a restart.
+
 ### Public site
 
 Run the following Bash checks from the local `snap-copy-web` checkout containing the deployed
-browser build.
+browser build. Check the HTTP and `www` redirects first. Each should finish at
+`https://snapcopy.cc/privacy-policy` with HTTP 200 and no loop.
+
+```bash
+for url in http://snapcopy.cc/privacy-policy https://www.snapcopy.cc/privacy-policy; do
+  curl --silent --show-error --location --max-redirs 3 --max-time 30 --output /dev/null \
+    --write-out '%{http_code} %{url_effective}\n' "$url"
+done
+```
+
+Check the canonical host without following redirects.
 
 ```bash
 for path in / /index.html /index.csr.html /privacy-policy /privacy-policy/ /privacy-policy/index.html \
@@ -670,7 +828,6 @@ Compare origin responses with the public responses before and after purging the 
 Cloudflare. A fresh query-string URL can help diagnose a stale edge copy, but verify the canonical
 URL before declaring the rollout complete. With browser caching enabled in DevTools, visit the
 homepage twice and confirm that hashed assets come from memory or disk cache on the second visit.
-Rerun Lighthouse after the purge and confirm first-party hashed assets no longer appear under **Use efficient cache lifetimes**. Inspect any remaining provider-controlled resources separately.
 
 Fetch each HTML path twice and confirm the `script-src` nonce changes between responses. HTML
 should have no ETag and should remain uncached at Cloudflare (`DYNAMIC` or `BYPASS`).
@@ -744,15 +901,47 @@ curl --silent --show-error --max-time 30 --dump-header - --output /dev/null \
 Each generated map should return HTTP 200, `Content-Type: application/json`, and the same six
 security headers. The nonexistent map should return HTTP 404 without the Angular client shell.
 In Chrome DevTools, confirm that the main bundle and lazy-loaded chunks load their maps and show
-the original source text. Run a fresh Lighthouse audit and check that it reports no missing maps
-or missing `sourcesContent` entries for these bundles.
+the original source text. Check the [Developer Resources panel](https://developer.chrome.com/docs/devtools/developer-resources)
+for missing maps and inspect the generated maps for `sourcesContent`.
 
 Check that the homepage renders before JavaScript runs and that a direct download URL starts with
 the client shell. Use test data to check hydration, dialogs, QR sharing, previews, uploads,
 downloads, and support. Look for CSP or hydration errors in the console. With application JavaScript
 delayed, click a prerendered control and confirm it takes effect once after hydration. Confirm the
-full stylesheet activates, dialogs still work, and the page keeps its initial appearance. A cold
-Lighthouse run should no longer show requests for the former `inline-*.js` startup files.
+full stylesheet activates, dialogs still work, and the page keeps its initial appearance.
+
+### Lighthouse and Search Console
+
+The web build prerenders the homepage and privacy policy, keeps Angular's startup scripts
+inline with CSP nonces and publishes JavaScript source maps. Nginx compresses HTML, JavaScript
+and CSS and gives hashed assets a year in the browser cache. Check the public responses after
+Cloudflare processes them.
+
+Run [Lighthouse in Chrome DevTools](https://developer.chrome.com/docs/devtools/lighthouse)
+against `https://snapcopy.cc/` and `https://snapcopy.cc/privacy-policy`.
+Use a clean browser profile, **Navigation** mode and **Clear storage**. Check
+Performance, Accessibility, Best Practices and SEO. Run
+mobile and desktop separately. Compare the same URL, device and throttling settings across
+several runs. Record the build, Chrome version and repeated findings with the report.
+Keep private transfer URLs and support submissions out of audits.
+
+| Finding                               | What to check on Snap Copy                                                                                                                                                                      |
+|---------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Cache lifetime                        | Check the exact URL. Hashed bundles, fonts and images should have a year. Keep fixed-name icons and the social preview revalidating.                                                            |
+| Slow startup                          | Compare [origin compression](#origin-compression) with the public `Content-Encoding`. Look for unexpected requests for the former `inline-*.js` scripts.                                        |
+| Missing source maps or console errors | Check [maps from the same build](#source-maps-and-browser-checks), the HTML nonce and [Cloudflare script injection](#cache-rules-and-html).                                                     |
+| Accessibility                         | Check button names at mobile widths, keyboard focus in Support and confirmation dialogs, and text contrast on the dark background.                                                              |
+| SEO and discovery                     | Check canonical URLs, titles, descriptions and [public metadata](#public-metadata-and-android-app-links). Verify that `/llms.txt` returns the actual guide even if the audit marks it optional. |
+
+The [Use efficient cache lifetimes](https://developer.chrome.com/docs/performance/insights/cache)
+insight expects at least 30 days for cacheable subresources. If a hashed asset still appears,
+compare its Nginx and Cloudflare headers, purge the stale URL and rerun the audit. Review
+provider-controlled assets separately.
+
+In Google Search Console, check `https://snapcopy.cc/sitemap.xml` and inspect its two HTTPS
+destinations. [Page with redirect](https://support.google.com/webmasters/answer/7440203)
+is expected for HTTP and `www` aliases. Inspect the canonical destination separately.
+Keep `/secure` and both download routes out of the sitemap with `noindex, nofollow`.
 
 ### Roll back
 

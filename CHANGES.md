@@ -4,6 +4,9 @@
 
 ### Improved
 
+- Document Cloudflare DNS, TLS, caching and script settings alongside DigitalOcean firewall and storage checks.
+- Trace support messages through Mailtrap and Proton Mail, including DNS verification, delivery checks and recovery.
+- Add repeatable Lighthouse and Search Console checks for the public site.
 - Distinguish the four public transfer settings from private API capacity and credentials. Document how to verify the 2.0.1 settings and upload errors through the existing `/api/v2` proxy.
 
 ### Fixed
