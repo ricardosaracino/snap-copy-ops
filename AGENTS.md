@@ -13,8 +13,8 @@ When intent is unclear, answer the question and stop.
 
 ## Operations documentation
 
-- Keep the complete Nginx site in `config/snapcopy.conf` and the API template in
-  `config/.env.example`. Link both files from `README.md`. Preserve section names linked
+- Keep `snapcopy.conf` and the `api.env` template at the project root.
+  Link both files from `README.md`. Preserve section names linked
   from the web and API projects, or provide working links for the previous names.
 - Distinguish the browser's public build settings from the API's runtime settings. Use example
   values for credentials. Keep real environment files, private keys, logs and uploads out of Git.

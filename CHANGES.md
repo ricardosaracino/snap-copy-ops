@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Group the API, web app, environment and Nginx procedures under Deployment. Preserve earlier links to “Deploy the Environment”. Deploy directly to the live paths with SSH and SCP, refresh each `.bak` backup before uploading and document verification and recovery.
+- Keep a single `api.env` template and the Nginx site `snapcopy.conf` at the project root. Upload both from the root and keep the Mailtrap placeholder in Git.
 - Document Cloudflare DNS, TLS, caching and script settings alongside DigitalOcean firewall and storage checks.
 - Trace support messages through Mailtrap and Proton Mail, including DNS verification, delivery checks and recovery.
 - Add repeatable Lighthouse and Search Console checks for the public site.

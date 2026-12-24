@@ -5,18 +5,62 @@ import { parseEnv } from 'node:util';
 
 const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
-const nginx = readFileSync(new URL('../config/snapcopy.conf', import.meta.url), 'utf8');
-const api = parseEnv(readFileSync(new URL('../config/.env.example', import.meta.url), 'utf8'));
+const nginx = readFileSync(new URL('../snapcopy.conf', import.meta.url), 'utf8');
+const api = parseEnv(readFileSync(new URL('../api.env', import.meta.url), 'utf8'));
+const tokenPlaceholder = 'REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT';
 const web = parseEnv(readme.match(/^```dotenv\n([\s\S]*?)^```$/m)?.[1] ?? '');
 
-test('links and stages each server file without copying over the running configuration', () => {
+function deploymentSection(heading) {
+  const deployment = readme.split('## Deployment\n')[1]?.split('\n## ')[0];
+  const section = deployment?.split(`### ${heading}\n`)[1]?.split('\n### ')[0];
+  assert.ok(section, `Missing deployment instructions for ${heading}`);
+  return section;
+}
+
+test('links the server configuration and keeps credentials out of the API template', () => {
   assert.doesNotMatch(readme, /^```nginx|^MAILTRAP_API_TOKEN=/m);
-  for (const [file, destination] of [
-    ['config/.env.example', '/root/snapcopy.env.next'],
-    ['config/snapcopy.conf', '/etc/nginx/conf.d/snapcopy.conf.next'],
-  ]) {
+  for (const file of ['api.env', 'snapcopy.conf']) {
     assert.ok(readme.includes(`](${file})`), file);
-    assert.ok(readme.includes(`scp ${file} root@ssh.snapcopy.cc:${destination}\n`), file);
+  }
+  assert.ok(api.MAILTRAP_API_TOKEN === tokenPlaceholder, 'Keep the Mailtrap placeholder');
+});
+
+test('backs up each file before SCP and validates it before restarting the service', () => {
+  const host = 'root@ssh.snapcopy.cc';
+  for (const [source, dir, file, service, check] of [
+    ['api.env', '/opt/snapcopy/api', '.env', 'snapcopy-api', `! grep -q ${tokenPlaceholder} .env`],
+    ['snapcopy.conf', '/etc/nginx/conf.d', 'snapcopy.conf', 'nginx', 'nginx -t'],
+  ]) {
+    const heading = service === 'nginx' ? 'Deploy Nginx' : 'Deploy the Environment';
+    const lines = deploymentSection(heading).split('\n');
+    const upload = lines.indexOf(`scp ${source} ${host}:${dir}/${file} &&`);
+    assert.ok(upload > 0, source);
+    const ssh = `ssh ${host} 'cd ${dir} &&`;
+    const backup = `test -s ${file} && rm -f -- ${file}.bak && cp -p ${file} ${file}.bak`;
+    assert.equal(lines[upload - 1], `${ssh} ${backup}' &&`);
+    const restart = `systemctl restart ${service} && systemctl is-active ${service}`;
+    assert.ok(lines[upload + 1].includes(`${check} && ${restart}`), service);
+    assert.ok(readme.includes(`${ssh} cp -p ${file}.bak ${file} &&`), file);
+  }
+});
+
+test('deploys each build to its live directory after refreshing its backup', () => {
+  for (const [app, parent, dir, files] of [
+    ['API', '/opt/snapcopy', 'api', 'dist package.json package-lock.json'],
+    ['web app', '/var/www/snapcopy', 'ui', 'dist/snap-copy-web/browser/.'],
+  ]) {
+    const section = deploymentSection(`Deploy the ${app}`);
+    const backup = `rm -rf -- ${dir}.bak && cp -a ${dir} ${dir}.bak`;
+    const upload = `scp -r ${files} root@ssh.snapcopy.cc:${parent}/${dir}/`;
+    const steps = app === 'API'
+      ? [backup, 'systemctl stop snapcopy-api', upload, 'npm ci --omit=dev', 'systemctl start']
+      : [backup, upload];
+    let position = -1;
+    for (const step of ['\nnpm run check\n', ...steps]) {
+      const index = section.indexOf(step);
+      assert.ok(index > position, `${app}: missing or out of order: ${step}`);
+      position = index;
+    }
   }
 });
 
@@ -33,7 +77,6 @@ test('documents one site with the same public root and upstream as the environme
   assert.ok(nginx.includes(`root ${api.WEB_ROOT};`));
   assert.ok(nginx.includes(`location ^~ ${web.API_BASE_URL}/ {`));
   assert.ok(nginx.includes(`proxy_pass http://127.0.0.1:${api.PORT};`));
-  assert.ok(api.MAILTRAP_API_TOKEN === 'your-mailtrap-api-token', 'Use a placeholder token');
   assert.equal(api.UPLOAD_RETENTION_MINUTES, '60');
 });
 
