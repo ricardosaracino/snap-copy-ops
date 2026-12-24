@@ -17,6 +17,7 @@
 
 ### Technical Changes
 
+- Store Standard and Secure Share uploads in separate directories under `/var/lib/snapcopy/v2/`. Create both directories and deploy the updated API environment. Existing transfers outside the v2 directories will no longer be served.
 - Check the public settings table against the API template and verify that the Nginx upload limit fits the largest web file, encrypted preview and multipart framing.
 
 ## [2.0.0] - Draft

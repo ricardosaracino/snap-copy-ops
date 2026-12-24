@@ -71,6 +71,16 @@ test('documents the release and its public API base', () => {
   assert.ok(readme.includes(`https://snapcopy.cc${web.API_BASE_URL}`));
 });
 
+test('keeps both upload directories under the API major version', () => {
+  const root = `/var/lib/snapcopy/v${version.split('.')[0]}`;
+  assert.equal(api.UPLOAD_DIR, `${root}/uploads`);
+  assert.equal(api.SECURE_UPLOAD_DIR, `${root}/secure-uploads`);
+  const paths = `${api.UPLOAD_DIR} ${api.SECURE_UPLOAD_DIR}`;
+  for (const command of ['install -d', 'df -h']) {
+    assert.ok(readme.split('\n').some((line) => line.includes(command) && line.includes(paths)));
+  }
+});
+
 test('documents one site with the same public root and upstream as the environment', () => {
   assert.deepEqual(web, { API_BASE_URL: '/api/v2' });
   assert.ok(!('API_BASE_URL' in api));

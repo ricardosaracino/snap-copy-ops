@@ -34,6 +34,7 @@ transfers on disk and sends support messages through Mailtrap.
 | API service                                | `snapcopy-api`                    |
 | API working directory                      | `/opt/snapcopy/api`               |
 | [API environment template](api.env)        | `/opt/snapcopy/api/.env`          |
+| Transfer storage root                      | `/var/lib/snapcopy/v2/`           |
 
 Run commands from the named local checkout in Bash or PowerShell 7+ with OpenSSH.
 The public site checks use Bash. The examples use `root@ssh.snapcopy.cc` to manage files
@@ -42,17 +43,16 @@ dashboards before editing them.
 
 ### Upgrade requirements
 
-- **From 2.0.0 to 2.0.1.** Keep `/api/v2`, the API environment and both storage roots.
+- **Storage.** [Deploy the environment](#deploy-the-environment) to use fresh directories
+  under `/var/lib/snapcopy/v2/`. Transfers outside these directories become unavailable
+  after the API restarts. Leave the old files in place.
+- **From 2.0.0 to 2.0.1.** Keep the `/api/v2` proxy.
   The [public settings endpoint](#public-transfer-settings) needs no new variable or Nginx
   location. You can apply the [Nginx header and cancellation changes](#deploy-nginx)
   separately. Both modes now return [upload error codes](#api-errors) and per-file metadata.
   Confirm clients read `slug` in upload responses and listings. The new web build
-  also needs `expiresAt` in upload responses to enable sharing. Existing file
-  URLs and stored names stay valid.
-- **From before 2.0.0.** Stop new transfers and let active ones expire. The API does not
-  migrate earlier encrypted manifests or object directories. Standard transfers without a
-  valid `access.json` return `404`, preview paths have changed and non-UUID links no longer work.
-  When moving from `/api`, replace any old [web build override](#web-build), review the
+  also needs `expiresAt` in upload responses to enable sharing.
+- **From before 2.0.0.** Replace any old `/api` [web build override](#web-build), review the
   [Nginx site](#nginx-reference-configuration) and save the [Cloudflare rules](#cache-rules-and-html).
   Bypass the cache for `/api/v2/*` before deploying.
 
@@ -67,11 +67,12 @@ dashboards before editing them.
    files because deployment clears them after backup.
 
 **Local · `snap-copy-ops`** — Check the services and available space on the Droplet.
-Use the actual upload paths if they differ from the template.
+Before the first v2 storage deployment, run the [directory setup](#deploy-the-environment)
+below so both paths exist.
 
 ```bash
 ssh root@ssh.snapcopy.cc 'systemctl is-active nginx snapcopy-api'
-ssh root@ssh.snapcopy.cc 'df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ui /var/lib/snapcopy/uploads /var/lib/snapcopy/secure-uploads'
+ssh root@ssh.snapcopy.cc 'df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ui /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads'
 ```
 
 **Expected.** Both services report `active`. Allow space and inodes for a full copy of each
@@ -149,6 +150,14 @@ Before uploading, replace `REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT` with the Mailtra
 or omit the line if systemd supplies it. **Git tracks this file.** Restore the placeholder
 immediately after the upload attempt and never stage credentials.
 
+**One-time storage setup.** Create the two private v2 directories on the Droplet.
+Use the API service account in place of `snapcopy` if it differs. Check that systemd
+does not override `UPLOAD_DIR` or `SECURE_UPLOAD_DIR` with other paths.
+
+```bash
+ssh root@ssh.snapcopy.cc 'install -d -m 0700 -o snapcopy /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads'
+```
+
 **First installation only.** If the server has no `.env`, create it with the service
 account as owner. Replace `snapcopy` if it differs. Then start the deployment at `scp`.
 
@@ -165,9 +174,9 @@ scp api.env root@ssh.snapcopy.cc:/opt/snapcopy/api/.env &&
 ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && test -s .env && ! grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT .env && systemctl restart snapcopy-api && systemctl is-active snapcopy-api'
 ```
 
-**Verify.** Expect `active`. Check [public settings](#verify-public-settings),
-[transfers in both modes](#api-and-transfer-access) and [support email](#verify-support-email)
-if mail settings changed.
+**Verify.** Expect `active`. Check [public settings](#verify-public-settings) and
+[upload and download a new file in each mode](#api-and-transfer-access).
+Check [support email](#verify-support-email) if mail settings changed.
 
 <a name="copy-the-nginx-site"></a>
 
@@ -237,9 +246,10 @@ before you [deploy the environment](#deploy-the-environment).
 
 - **Mail.** Check the [Mailtrap settings](#mailtrap-and-proton-mail). Restrict the server file
   and its backups to the service account and administrators.
-- **Paths.** Match `WEB_ROOT` to the static site. Give the service account separate
-  `0700` upload directories outside the web root and builds. Avoid symlinks in their paths.
-  Preserve modification times when moving uploads because they determine expiry.
+- **Paths.** Under `/var/lib/snapcopy/v2/`, Standard Share uses `uploads/` and Secure Share
+  uses `secure-uploads/`. Keep both directories private to the service account (`0700`),
+  outside the web root and builds, with no symlinks in their paths. Match `WEB_ROOT` to
+  the static site.
 - **Capacity.** Both modes share 10 GiB of storage, 16 simultaneous uploads and 10,000
   active transfers by default. Move any custom budget from the ignored `SECURE_STORAGE_BYTES`
   to `MAX_STORAGE_BYTES`. Reserve space for metadata, temporary files, releases and other apps.
@@ -755,7 +765,9 @@ ssh root@ssh.snapcopy.cc 'systemctl start snapcopy-api && systemctl is-active sn
 ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy && test -s ui.bak/index.html && test ! -L ui && find ui -xdev -mindepth 1 -delete && cp -a ui.bak/. ui/'
 ```
 
-**API environment.** Restore `.env.bak` and restart the API.
+**API environment.** Restore `.env.bak` and restart the API. If the backup points to
+different storage directories, files uploaded under `v2` will be unavailable until the
+API uses those paths again.
 
 ```bash
 ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && cp -p .env.bak .env && systemctl restart snapcopy-api && systemctl is-active snapcopy-api'
