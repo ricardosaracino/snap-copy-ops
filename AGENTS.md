@@ -13,13 +13,22 @@ When intent is unclear, answer the question and stop.
 
 ## Operations documentation
 
-- Keep `snapcopy.conf` and the `api.env` template at the project root.
-  Link both files from `README.md`. Preserve section names linked
+- Keep `snapcopy.conf`, `snapcopy-api.service` and the `api.env` template at the project root.
+  Link all three files from `README.md`. Preserve section names linked
   from the web and API projects, or provide working links for the previous names.
 - Distinguish the browser's public build settings from the API's runtime settings. Use example
   values for credentials. Keep real environment files, private keys, logs and uploads out of Git.
+- Use `/etc/snapcopy/api.env` for the production API's systemd `EnvironmentFile` and
+  `/etc/snapcopy/api.env.bak` for its backup. Keep the API working directory at `/opt/snapcopy/api`.
+- Use `/var/www/snapcopy/` for the Nginx root, API `WEB_ROOT` and browser build. Keep the
+  web backup outside the public directory at `/var/www/snapcopy.bak`.
 - Identify the working directory and machine for each command. Explain downtime, recovery and
   checks for both sharing modes when changing deployment steps.
+- Format SSH and SCP examples for Windows CMD (including CMD in Cmder), PowerShell 7+ and Bash.
+  Double-quote the entire remote command, including remote `&&`, and avoid local expansion.
+  Put each local `ssh` or `scp` step on its own line. In `cmd` fences, end each nonfinal
+  step of a chain with `&& ^` and start the next line without indentation. Include a matching
+  PowerShell 7+ and Bash block with `&&` at each break. Label Bash-only examples separately.
 - Run `node --test scripts/config.spec.mjs` and `git diff --check` before handing back changes.
   Report what passed and what could not be verified. The tests read documentation locally.
 - Do not connect to a live host, change infrastructure or deploy a release unless the user

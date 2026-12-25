@@ -6,6 +6,8 @@ import { parseEnv } from 'node:util';
 const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
 const nginx = readFileSync(new URL('../snapcopy.conf', import.meta.url), 'utf8');
+const unit = readFileSync(new URL('../snapcopy-api.service', import.meta.url), 'utf8');
+const serviceSettings = unit.split('[Service]\n')[1]?.split('\n[')[0].split('\n') ?? [];
 const api = parseEnv(readFileSync(new URL('../api.env', import.meta.url), 'utf8'));
 const tokenPlaceholder = 'REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT';
 const web = parseEnv(readme.match(/^```dotenv\n([\s\S]*?)^```$/m)?.[1] ?? '');
@@ -19,42 +21,120 @@ function deploymentSection(heading) {
 
 test('links the server configuration and keeps credentials out of the API template', () => {
   assert.doesNotMatch(readme, /^```nginx|^MAILTRAP_API_TOKEN=/m);
-  for (const file of ['api.env', 'snapcopy.conf']) {
+  for (const file of ['api.env', 'snapcopy-api.service', 'snapcopy.conf']) {
     assert.ok(readme.includes(`](${file})`), file);
   }
   assert.ok(api.MAILTRAP_API_TOKEN === tokenPlaceholder, 'Keep the Mailtrap placeholder');
 });
 
-test('backs up each file before SCP and validates it before restarting the service', () => {
-  const host = 'root@ssh.snapcopy.cc';
-  for (const [source, dir, file, service, check] of [
-    ['api.env', '/opt/snapcopy/api', '.env', 'snapcopy-api', `! grep -q ${tokenPlaceholder} .env`],
-    ['snapcopy.conf', '/etc/nginx/conf.d', 'snapcopy.conf', 'nginx', 'nginx -t'],
+test('keeps SSH commands intact in CMD, PowerShell and Bash', () => {
+  const chains = { cmd: [], bash: [] };
+  for (const [, shell, block] of readme.matchAll(/^```(.*)\n([\s\S]*?)^```$/gm)) {
+    if (!/^(ssh|scp) /m.test(block)) continue;
+    const chained = / &&(?: \^)?$/m.test(block);
+    const separator = shell === 'cmd' ? ' && ^\n' : ' &&\n';
+    const steps = block.trimEnd().split(chained ? separator : '\n');
+    if (chained) {
+      assert.ok(shell === 'cmd' || shell === 'bash');
+      assert.ok(steps.length > 1, `Invalid ${shell} continuation`);
+      chains[shell].push(steps);
+    } else {
+      assert.equal(shell, 'cmd');
+    }
+    for (const step of steps) {
+      if (step.startsWith('ssh ')) {
+        assert.match(step, /^ssh root@ssh\.snapcopy\.cc "[^"$`%\n]+"$/);
+      } else {
+        assert.match(step, /^scp [^&^\n]+ root@ssh\.snapcopy\.cc:\/\S+$/);
+      }
+    }
+  }
+  assert.deepEqual(chains.bash, chains.cmd);
+});
+
+test('keeps the production API environment separate from the build directory', () => {
+  const layout = readme.split('## Production layout\n')[1].split('\n### ')[0];
+  assert.match(layout, /\[API environment template\]\(api\.env\)\s*\| `\/etc\/snapcopy\/api\.env`/);
+  const runtime = readme.split('## API environment\n')[1].split('\n### ')[0];
+  for (const setting of [
+    'WorkingDirectory=/opt/snapcopy/api',
+    'EnvironmentFile=/etc/snapcopy/api.env',
   ]) {
-    const heading = service === 'nginx' ? 'Deploy Nginx' : 'Deploy the Environment';
-    const lines = deploymentSection(heading).split('\n');
-    const upload = lines.indexOf(`scp ${source} ${host}:${dir}/${file} &&`);
-    assert.ok(upload > 0, source);
-    const ssh = `ssh ${host} 'cd ${dir} &&`;
+    assert.ok(runtime.includes(setting), setting);
+    assert.ok(serviceSettings.includes(setting), setting);
+  }
+  const setup = deploymentSection('Deploy the Environment');
+  assert.match(setup, /cd \/etc\/snapcopy && test ! -e api\.env .*install -m 0600 .* api\.env"/);
+  assert.doesNotMatch(readme, /\/opt\/snapcopy\/api\/\.env\b/);
+});
+
+test('checks the API service account, startup, restart policy and access restrictions', () => {
+  assert.match(unit, /^After=network\.target$/m);
+  for (const setting of [
+    'Type=simple',
+    'User=snapcopy',
+    'Group=snapcopy',
+    'ExecStart=/usr/bin/node dist/main.js',
+    'Restart=always',
+    'RestartSec=5',
+    'NoNewPrivileges=true',
+    'PrivateTmp=true',
+    'ProtectSystem=strict',
+    'ProtectHome=true',
+  ]) {
+    assert.ok(serviceSettings.includes(setting), setting);
+  }
+  assert.match(unit, /^\[Install\]\nWantedBy=multi-user\.target$/m);
+});
+
+test('backs up each file before SCP, validates it and documents rollback', () => {
+  const host = 'root@ssh.snapcopy.cc';
+  const rollback = readme.split('### Roll back\n')[1].split('\n## ')[0];
+  const unitCheck = 'systemd-analyze verify ./snapcopy-api.service && systemctl daemon-reload';
+  for (const [heading, file, dir, service, check] of [
+    [
+      'Deploy the Environment', 'api.env', '/etc/snapcopy', 'snapcopy-api',
+      `! grep -q ${tokenPlaceholder} api.env`,
+    ],
+    [
+      'Deploy the API service', 'snapcopy-api.service', '/etc/systemd/system', 'snapcopy-api',
+      unitCheck,
+    ],
+    ['Deploy Nginx', 'snapcopy.conf', '/etc/nginx/conf.d', 'nginx', 'nginx -t'],
+  ]) {
+    const ssh = `ssh ${host} "cd ${dir} &&`;
     const backup = `test -s ${file} && rm -f -- ${file}.bak && cp -p ${file} ${file}.bak`;
-    assert.equal(lines[upload - 1], `${ssh} ${backup}' &&`);
-    const restart = `systemctl restart ${service} && systemctl is-active ${service}`;
-    assert.ok(lines[upload + 1].includes(`${check} && ${restart}`), service);
-    assert.ok(readme.includes(`${ssh} cp -p ${file}.bak ${file} &&`), file);
+    const upload = `scp ${file} ${host}:${dir}/${file}`;
+    const restart = `service ${service} restart && service ${service} status --no-pager --lines=0`;
+    const deploy = [
+      `${ssh} ${backup}"`,
+      upload,
+      `${ssh} test -s ${file} && ${check} && ${restart}"`,
+    ].join(' && ^\n');
+    assert.ok(deploymentSection(heading).includes(deploy), file);
+    const restore = `${ssh} cp -p ${file}.bak ${file}`;
+    const checks = file === 'api.env' ? [] : [check];
+    assert.ok(rollback.includes([restore, ...checks, restart].join(' && ')), file);
   }
 });
 
 test('deploys each build to its live directory after refreshing its backup', () => {
   for (const [app, parent, dir, files] of [
     ['API', '/opt/snapcopy', 'api', 'dist package.json package-lock.json'],
-    ['web app', '/var/www/snapcopy', 'ui', 'dist/snap-copy-web/browser/.'],
+    ['web app', '/var/www', 'snapcopy', 'dist/snap-copy-web/browser/.'],
   ]) {
     const section = deploymentSection(`Deploy the ${app}`);
-    const backup = `rm -rf -- ${dir}.bak && cp -a ${dir} ${dir}.bak`;
+    const entry = app === 'API' ? 'dist/main.js' : 'index.html';
+    const check = `cd ${parent} && test -s ${dir}/${entry} && test ! -L ${dir}`;
+    const backup = `${check} && rm -rf -- ${dir}.bak && cp -a ${dir} ${dir}.bak`;
     const upload = `scp -r ${files} root@ssh.snapcopy.cc:${parent}/${dir}/`;
     const steps = app === 'API'
-      ? [backup, 'systemctl stop snapcopy-api', upload, 'npm ci --omit=dev', 'systemctl start']
-      : [backup, upload];
+      ? [
+        backup, 'service snapcopy-api stop', upload,
+        'chmod -R a+rX dist && npm ci --omit=dev',
+        'service snapcopy-api start && service snapcopy-api status --no-pager --lines=0',
+      ]
+      : [backup, 'cd /var/www && find snapcopy -xdev -mindepth 1 -delete', upload];
     let position = -1;
     for (const step of ['\nnpm run check\n', ...steps]) {
       const index = section.indexOf(step);
@@ -64,6 +144,21 @@ test('deploys each build to its live directory after refreshing its backup', () 
   }
 });
 
+test('serves and verifies the browser build directly in the Snap Copy web root', () => {
+  assert.equal(api.WEB_ROOT, '/var/www/snapcopy/');
+  assert.match(readme, /^\| Web root +\| `\/var\/www\/snapcopy\/`/m);
+  const verify = readme.split('### Verify the web files\n')[1].split('\n### ')[0];
+  const checks = verify.split('\n').filter((line) => line.startsWith('ssh '));
+  assert.ok(checks.length > 0);
+  for (const check of checks) {
+    assert.ok(check.includes(`cd ${api.WEB_ROOT} &&`), check);
+  }
+  const rollback = readme.split('### Roll back\n')[1].split('\n## ')[0];
+  const restore = 'cd /var/www && test -s snapcopy.bak/index.html && test ! -L snapcopy && '
+    + 'find snapcopy -xdev -mindepth 1 -delete && cp -a snapcopy.bak/. snapcopy/';
+  assert.ok(rollback.includes(restore));
+});
+
 test('documents the release and its public API base', () => {
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.ok(readme.includes(`[${version}](VERSION)`));
@@ -71,8 +166,10 @@ test('documents the release and its public API base', () => {
   assert.ok(readme.includes(`https://snapcopy.cc${web.API_BASE_URL}`));
 });
 
-test('keeps both upload directories under the API major version', () => {
-  const root = `/var/lib/snapcopy/v${version.split('.')[0]}`;
+test('keeps both versioned upload directories under the writable service path', () => {
+  const storage = '/var/lib/snapcopy';
+  assert.ok(serviceSettings.includes(`ReadWritePaths=${storage}`));
+  const root = `${storage}/v${version.split('.')[0]}`;
   assert.equal(api.UPLOAD_DIR, `${root}/uploads`);
   assert.equal(api.SECURE_UPLOAD_DIR, `${root}/secure-uploads`);
   const paths = `${api.UPLOAD_DIR} ${api.SECURE_UPLOAD_DIR}`;

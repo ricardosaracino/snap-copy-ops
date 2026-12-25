@@ -1,0 +1,25 @@
+[Unit]
+Description=SnapCopy Node.js API
+After=network.target
+
+[Service]
+Type=simple
+User=snapcopy
+Group=snapcopy
+
+WorkingDirectory=/opt/snapcopy/api
+ExecStart=/usr/bin/node dist/main.js
+
+EnvironmentFile=/etc/snapcopy/api.env
+
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/snapcopy
+
+[Install]
+WantedBy=multi-user.target

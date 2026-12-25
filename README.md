@@ -8,7 +8,7 @@ checkout. Pushing to this repository does not deploy a release.
 | Task                        | Where to start                                                                                                                                            |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Deploy a release            | [Preflight](#preflight-checks) · [Deploy the API](#deploy-the-api) · [Deploy the web app](#deploy-the-web-app)                                            |
-| Update a configuration file | [Deploy the Environment](#deploy-the-environment) · [Deploy Nginx](#deploy-nginx)                                                                  |
+| Update a configuration file | [Deploy the Environment](#deploy-the-environment) · [API service](#deploy-the-api-service) · [Deploy Nginx](#deploy-nginx)                                |
 | Check a deployment          | [Public settings](#verify-public-settings) · [Transfers](#api-and-transfer-access) · [Public site](#public-site) · [Support email](#verify-support-email) |
 | Recover from a failure      | [Roll back](#roll-back)                                                                                                                                   |
 | Review application settings | [Web build](#web-build) · [Public transfer limits](#public-transfer-settings) · [Nginx routing](#routing-and-response-headers)                            |
@@ -29,20 +29,31 @@ transfers on disk and sends support messages through Mailtrap.
 | Public API                                 | `https://snapcopy.cc/api/v2`      |
 | SSH and SCP                                | `ssh.snapcopy.cc`                 |
 | [Nginx site](snapcopy.conf)                | `/etc/nginx/conf.d/snapcopy.conf` |
-| Web root                                   | `/var/www/snapcopy/ui`            |
+| Web root                                   | `/var/www/snapcopy/`              |
 | API upstream                               | `http://127.0.0.1:3000`           |
-| API service                                | `snapcopy-api`                    |
+| [API service](snapcopy-api.service)        | `snapcopy-api`                    |
 | API working directory                      | `/opt/snapcopy/api`               |
-| [API environment template](api.env)        | `/opt/snapcopy/api/.env`          |
+| [API environment template](api.env)        | `/etc/snapcopy/api.env`           |
 | Transfer storage root                      | `/var/lib/snapcopy/v2/`           |
 
-Run commands from the named local checkout in Bash or PowerShell 7+ with OpenSSH.
-The public site checks use Bash. The examples use `root@ssh.snapcopy.cc` to manage files
-and services on the Droplet. Check live DNS, firewall and mail settings in the provider
-dashboards before editing them.
+Run SSH and SCP from the named local checkout with OpenSSH in Windows CMD, PowerShell 7+
+or Bash. The [public site checks](#public-site) require Bash.
+
+**Windows CMD (including CMD in Cmder).** Keep the double quotes around each remote
+command. With single quotes, CMD interprets `&&` locally and sends only part of the command
+to the Droplet. Leave delayed expansion off so CMD passes `!` through unchanged.
+
+The examples use `root@ssh.snapcopy.cc` to manage files and services on the Droplet.
+Check live DNS, firewall and mail settings in the provider dashboards before editing them.
 
 ### Upgrade requirements
 
+- **Web root.** Keep `index.html` directly in `/var/www/snapcopy/`. If the site still uses
+  a subdirectory, save the previous tree outside the web root during maintenance and place
+  the browser files, including `.well-known`, directly in the root. Align the
+  [API environment](#deploy-the-environment) and [Nginx site](#deploy-nginx) before
+  [checking both modes](#api-and-transfer-access). If checks fail, restore the saved layout
+  and [roll back](#roll-back) the affected configuration files.
 - **Storage.** [Deploy the environment](#deploy-the-environment) to use fresh directories
   under `/var/lib/snapcopy/v2/`. Transfers outside these directories become unavailable
   after the API restarts. Leave the old files in place.
@@ -62,20 +73,23 @@ dashboards before editing them.
    [API](https://github.com/ricardosaracino/snap-copy-api#local-development) and
    [web](https://github.com/ricardosaracino/snap-copy-web#getting-started)
    checkouts. Run the [local configuration checks](#local-checks) in `snap-copy-ops`.
-2. Check that `/opt/snapcopy/api` and `/var/www/snapcopy/ui` are ordinary directories.
+2. Check that `/opt/snapcopy/api` and `/var/www/snapcopy/` are ordinary directories.
    Keep uploads outside both. The `dist` directory and web root must contain only generated
    files because deployment clears them after backup.
 
 **Local · `snap-copy-ops`** — Check the services and available space on the Droplet.
+If `service` is missing, install `initscripts-service` on the Rocky Linux 9 Droplet
+before deploying. The status checks use `--lines=0` to omit journal entries.
 Before the first v2 storage deployment, run the [directory setup](#deploy-the-environment)
 below so both paths exist.
 
-```bash
-ssh root@ssh.snapcopy.cc 'systemctl is-active nginx snapcopy-api'
-ssh root@ssh.snapcopy.cc 'df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ui /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads'
+```cmd
+ssh root@ssh.snapcopy.cc "service nginx status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads"
 ```
 
-**Expected.** Both services report `active`. Allow space and inodes for a full copy of each
+**Expected.** Both services report `active (running)`. Allow space and inodes for a full copy of each
 directory, dependencies, uploads and previews. The API storage budget covers only the uploads.
 
 If video previews are enabled, set `FFMPEG_PATH` when needed and confirm the video tests run.
@@ -83,14 +97,19 @@ Check [FFmpeg](#optional-video-previews) on the Droplet before stopping the API.
 
 ## Deployment
 
-Run the procedure you need from the indicated local checkout. Each deployment uses SSH
-to replace the old `.bak` with a copy of the live file or directory, then SCP to upload
-directly to production. **Stop on error.** If the backup succeeded but a later step fails,
+Each deployment uses SSH to replace the old `.bak` with a copy of the live file or directory,
+then SCP to upload directly to production. Copy the whole block for your shell. The `&&`
+between steps stops the sequence on failure. In CMD, keep `^` as the last character on each
+continued line. For PowerShell 7+ or Bash, expand the block below the CMD example.
+
+To run only the backup, copy the first line through its closing double quote.
+
+**Stop on error.** If the backup succeeded but a later step fails,
 [restore the backup](#roll-back) before retrying.
 
 For a release, check the [upgrade requirements](#upgrade-requirements) and
 [preflight checks](#preflight-checks). Deploy the API before the web app in one maintenance
-window. Deploy the API environment or Nginx only when those files change.
+window. Deploy the API environment, systemd unit or Nginx site only when that file changes.
 
 ### Deploy the API
 
@@ -104,17 +123,33 @@ npm audit
 ```
 
 **Deploy.** Back up to `/opt/snapcopy/api.bak`, replace the build and install production
-dependencies. Both sharing modes are offline from stop to start. The live `.env` and uploads
-stay in place.
+dependencies. After SCP, `chmod -R a+rX dist` lets the `snapcopy` service account traverse
+the build directories and read `dist/main.js` even if the upload restricted access to root.
+Both sharing modes are offline from stop to start. The build deployment leaves
+`/etc/snapcopy/api.env` and uploads in place.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak' &&
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && systemctl stop snapcopy-api && rm -rf -- dist' &&
-scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ &&
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && test -s dist/main.js && npm ci --omit=dev && systemctl start snapcopy-api && systemctl is-active snapcopy-api'
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" && ^
+scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && chmod -R a+rX dist && npm ci --omit=dev && service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
 ```
 
-**Verify.** Expect `active`. Check [public settings](#verify-public-settings) and
+<details>
+<summary>PowerShell 7+ and Bash</summary>
+
+```bash
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" &&
+scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && chmod -R a+rX dist && npm ci --omit=dev && service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+```
+
+</details>
+
+**Verify.** Expect `active (running)`. Check [public settings](#verify-public-settings) and
 [transfers in both modes](#api-and-transfer-access) with the matching web build.
 
 ### Deploy the web app
@@ -127,15 +162,29 @@ npm ci
 npm run check
 ```
 
-**Deploy.** Back up to `/var/www/snapcopy/ui.bak` and replace the web root. The trailing
-`/.` includes `.well-known`. Both modes may be unavailable during the upload. Nginx serves
-the new files immediately.
+**Deploy.** Replace `/var/www/snapcopy.bak` with a copy of `/var/www/snapcopy/`, then
+clear the live directory and upload the browser build. The trailing `/.` includes
+`.well-known`. Both modes may be unavailable during the upload. Nginx serves the new
+files immediately.
+
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /var/www && test -s snapcopy/index.html && test ! -L snapcopy && rm -rf -- snapcopy.bak && cp -a snapcopy snapcopy.bak" && ^
+ssh root@ssh.snapcopy.cc "cd /var/www && find snapcopy -xdev -mindepth 1 -delete" && ^
+scp -r dist/snap-copy-web/browser/. root@ssh.snapcopy.cc:/var/www/snapcopy/
+```
+
+<details>
+<summary>PowerShell 7+ and Bash</summary>
 
 ```bash
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy && test -s ui/index.html && test ! -L ui && rm -rf -- ui.bak && cp -a ui ui.bak' &&
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy && find ui -xdev -mindepth 1 -delete' &&
-scp -r dist/snap-copy-web/browser/. root@ssh.snapcopy.cc:/var/www/snapcopy/ui/
+ssh root@ssh.snapcopy.cc "cd /var/www && test -s snapcopy/index.html && test ! -L snapcopy && rm -rf -- snapcopy.bak && cp -a snapcopy snapcopy.bak" &&
+ssh root@ssh.snapcopy.cc "cd /var/www && find snapcopy -xdev -mindepth 1 -delete" &&
+scp -r dist/snap-copy-web/browser/. root@ssh.snapcopy.cc:/var/www/snapcopy/
 ```
+
+</details>
 
 **Verify.** Check the [deployed files](#verify-the-web-files), [public site](#public-site)
 and [transfers in both modes](#api-and-transfer-access).
@@ -146,37 +195,101 @@ and [transfers in both modes](#api-and-transfer-access).
 ### Deploy the Environment
 
 **Local · `snap-copy-ops`** — Review the [API settings](#api-environment) in [`api.env`](api.env).
-Before uploading, replace `REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT` with the Mailtrap token
-or omit the line if systemd supplies it. **Git tracks this file.** Restore the placeholder
-immediately after the upload attempt and never stage credentials.
+For an existing [API service](#deploy-the-api-service), check the paths systemd uses on the
+Droplet without printing its environment.
+
+```cmd
+ssh root@ssh.snapcopy.cc "systemctl show snapcopy-api -p WorkingDirectory -p EnvironmentFiles"
+```
+
+**Expected.** `WorkingDirectory` is `/opt/snapcopy/api` and `EnvironmentFiles` includes
+`/etc/snapcopy/api.env`. Resolve any mismatch before uploading.
 
 **One-time storage setup.** Create the two private v2 directories on the Droplet.
 Use the API service account in place of `snapcopy` if it differs. Check that systemd
 does not override `UPLOAD_DIR` or `SECURE_UPLOAD_DIR` with other paths.
 
-```bash
-ssh root@ssh.snapcopy.cc 'install -d -m 0700 -o snapcopy /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads'
+```cmd
+ssh root@ssh.snapcopy.cc "install -d -m 0700 -o snapcopy /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads"
 ```
 
-**First installation only.** If the server has no `.env`, create it with the service
-account as owner. Replace `snapcopy` if it differs. Then start the deployment at `scp`.
+**First installation only.** If `/etc/snapcopy/api.env` is missing, create the directory
+and a root-only file for systemd. Then start the deployment at `scp`. If the unit is also
+missing, run just the `scp` command without the trailing operators, then
+[install the API service](#deploy-the-api-service).
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && test ! -e .env && install -m 0600 -o snapcopy /dev/null .env'
+```cmd
+ssh root@ssh.snapcopy.cc "mkdir -p -m 0750 /etc/snapcopy && cd /etc/snapcopy && test ! -e api.env && test ! -L api.env && install -m 0600 -o root -g root /dev/null api.env"
 ```
 
-**Deploy.** Back up to `.env.bak` and overwrite the entire file. The API restart briefly
-interrupts both modes.
+**Deploy.** Back up to `/etc/snapcopy/api.env.bak` and overwrite `/etc/snapcopy/api.env`.
+Restarting the API briefly interrupts both sharing modes.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && test -s .env && rm -f -- .env.bak && cp -p .env .env.bak' &&
-scp api.env root@ssh.snapcopy.cc:/opt/snapcopy/api/.env &&
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && test -s .env && ! grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT .env && systemctl restart snapcopy-api && systemctl is-active snapcopy-api'
+Before uploading, replace `REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT` with the Mailtrap token
+or omit the line if the service receives it separately. **Git tracks the local template.**
+Restore the placeholder immediately after the upload attempt and never stage credentials.
+
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && test -s api.env && rm -f -- api.env.bak && cp -p api.env api.env.bak" && ^
+scp api.env root@ssh.snapcopy.cc:/etc/snapcopy/api.env && ^
+ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && test -s api.env && ! grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT api.env && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
 ```
 
-**Verify.** Expect `active`. Check [public settings](#verify-public-settings) and
+<details>
+<summary>PowerShell 7+ and Bash</summary>
+
+```bash
+ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && test -s api.env && rm -f -- api.env.bak && cp -p api.env api.env.bak" &&
+scp api.env root@ssh.snapcopy.cc:/etc/snapcopy/api.env &&
+ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && test -s api.env && ! grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT api.env && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
+```
+
+</details>
+
+**Verify.** Expect `active (running)`. Check [public settings](#verify-public-settings) and
 [upload and download a new file in each mode](#api-and-transfer-access).
 Check [support email](#verify-support-email) if mail settings changed.
+
+### Deploy the API service
+
+**Local · `snap-copy-ops`** — Install [`snapcopy-api.service`](snapcopy-api.service) at
+`/etc/systemd/system/snapcopy-api.service` on the Droplet. The unit runs
+`/usr/bin/node dist/main.js` as user and group `snapcopy` in `/opt/snapcopy/api`.
+Confirm the account exists, the build and dependencies are readable, and the
+[environment file and storage directories](#deploy-the-environment) are ready.
+
+**Deploy.** Back up the unit to `snapcopy-api.service.bak`, upload the change and verify it
+before reloading systemd. Restarting the API briefly interrupts both sharing modes.
+For a first installation, start at `scp`.
+
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && test -s snapcopy-api.service && rm -f -- snapcopy-api.service.bak && cp -p snapcopy-api.service snapcopy-api.service.bak" && ^
+scp snapcopy-api.service root@ssh.snapcopy.cc:/etc/systemd/system/snapcopy-api.service && ^
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && test -s snapcopy-api.service && systemd-analyze verify ./snapcopy-api.service && systemctl daemon-reload && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
+```
+
+<details>
+<summary>PowerShell 7+ and Bash</summary>
+
+```bash
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && test -s snapcopy-api.service && rm -f -- snapcopy-api.service.bak && cp -p snapcopy-api.service snapcopy-api.service.bak" &&
+scp snapcopy-api.service root@ssh.snapcopy.cc:/etc/systemd/system/snapcopy-api.service &&
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && test -s snapcopy-api.service && systemd-analyze verify ./snapcopy-api.service && systemctl daemon-reload && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
+```
+
+</details>
+
+**Verify.** Check [startup and both sharing modes](#api-and-transfer-access) and
+[public settings](#verify-public-settings). If the update fails, [restore the previous unit](#roll-back).
+After a successful first installation, enable the service at boot.
+
+```cmd
+ssh root@ssh.snapcopy.cc "systemctl enable snapcopy-api"
+```
 
 <a name="copy-the-nginx-site"></a>
 
@@ -190,13 +303,26 @@ matching API and web app first.
 restarting Nginx. The restart can interrupt both modes. If the site file does not exist yet,
 start at `scp`.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /etc/nginx/conf.d && test -s snapcopy.conf && rm -f -- snapcopy.conf.bak && cp -p snapcopy.conf snapcopy.conf.bak' &&
-scp snapcopy.conf root@ssh.snapcopy.cc:/etc/nginx/conf.d/snapcopy.conf &&
-ssh root@ssh.snapcopy.cc 'cd /etc/nginx/conf.d && test -s snapcopy.conf && nginx -t && systemctl restart nginx && systemctl is-active nginx'
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && test -s snapcopy.conf && rm -f -- snapcopy.conf.bak && cp -p snapcopy.conf snapcopy.conf.bak" && ^
+scp snapcopy.conf root@ssh.snapcopy.cc:/etc/nginx/conf.d/snapcopy.conf && ^
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && test -s snapcopy.conf && nginx -t && service nginx restart && service nginx status --no-pager --lines=0"
 ```
 
-**Verify.** Expect a successful configuration test and `active`. Check the
+<details>
+<summary>PowerShell 7+ and Bash</summary>
+
+```bash
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && test -s snapcopy.conf && rm -f -- snapcopy.conf.bak && cp -p snapcopy.conf snapcopy.conf.bak" &&
+scp snapcopy.conf root@ssh.snapcopy.cc:/etc/nginx/conf.d/snapcopy.conf &&
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && test -s snapcopy.conf && nginx -t && service nginx restart && service nginx status --no-pager --lines=0"
+```
+
+</details>
+
+**Verify.** Expect a successful configuration test and `active (running)`. Check the
 [public site](#public-site), [public settings](#verify-public-settings) and
 [transfers in both modes](#api-and-transfer-access).
 
@@ -234,22 +360,28 @@ separately. Keep `Content-Length` for progress and `Content-Disposition` for Sta
 
 ## API environment
 
-Run one `node dist/main.js` process on the Droplet. Set `WorkingDirectory=/opt/snapcopy/api`
-and `NODE_ENV=production` in `snapcopy-api`. The service environment takes precedence over
-`.env`. Both sharing modes use the same in-memory limits, locks and cleanup job, so stop
-the old process before starting another.
+On the Droplet, the [API service](snapcopy-api.service) uses
+`WorkingDirectory=/opt/snapcopy/api` and `EnvironmentFile=/etc/snapcopy/api.env`.
+At each start, systemd reads that file and passes its settings to the API through the
+process environment. Changing only the environment file requires a service restart.
+Reload systemd when [changing the unit](#deploy-the-api-service).
+
+Set `NODE_ENV=production` in the service environment. Run one API process because both
+sharing modes use the same in-memory limits, locks and cleanup job.
 
 <a name="api-settings"></a>
 
 Review these [API settings](https://github.com/ricardosaracino/snap-copy-api#configuration)
 before you [deploy the environment](#deploy-the-environment).
 
-- **Mail.** Check the [Mailtrap settings](#mailtrap-and-proton-mail). Restrict the server file
-  and its backups to the service account and administrators.
+- **Mail.** Check the [Mailtrap settings](#mailtrap-and-proton-mail). Keep the environment
+  file and its backup readable only by root (`0600`).
 - **Paths.** Under `/var/lib/snapcopy/v2/`, Standard Share uses `uploads/` and Secure Share
   uses `secure-uploads/`. Keep both directories private to the service account (`0700`),
-  outside the web root and builds, with no symlinks in their paths. Match `WEB_ROOT` to
-  the static site.
+  outside the web root and builds, with no symlinks in their paths. Set
+  `WEB_ROOT=/var/www/snapcopy/` so the API checks both storage paths against the Nginx root.
+  The unit uses `ProtectSystem=strict` and allows writes under `/var/lib/snapcopy` through
+  `ReadWritePaths`. Keep both storage directories under that path.
 - **Capacity.** Both modes share 10 GiB of storage, 16 simultaneous uploads and 10,000
   active transfers by default. Move any custom budget from the ignored `SECURE_STORAGE_BYTES`
   to `MAX_STORAGE_BYTES`. Reserve space for metadata, temporary files, releases and other apps.
@@ -429,12 +561,12 @@ out of diagnostics.
 **Local · `snap-copy-web`** — Check the files in the live web root. Confirm Nginx can
 traverse the directories and read the files under SELinux.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f index.html && test -f index.csr.html && test -f privacy-policy/index.html'
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f llms.txt && test -f robots.txt && test -f sitemap.xml'
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f favicon.ico && test -f icon.svg && test -f icon.png'
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f snap-scrape.svg && test -f social-preview.jpg && test -f worker-*.js'
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f .well-known/security.txt && test -f .well-known/assetlinks.json && test -f .well-known/ard.json'
+```cmd
+ssh root@ssh.snapcopy.cc "cd /var/www/snapcopy/ && test -f index.html && test -f index.csr.html && test -f privacy-policy/index.html"
+ssh root@ssh.snapcopy.cc "cd /var/www/snapcopy/ && test -f llms.txt && test -f robots.txt && test -f sitemap.xml"
+ssh root@ssh.snapcopy.cc "cd /var/www/snapcopy/ && test -f favicon.ico && test -f icon.svg && test -f icon.png"
+ssh root@ssh.snapcopy.cc "cd /var/www/snapcopy/ && test -f snap-scrape.svg && test -f social-preview.jpg && test -f worker-*.js"
+ssh root@ssh.snapcopy.cc "cd /var/www/snapcopy/ && test -f .well-known/security.txt && test -f .well-known/assetlinks.json && test -f .well-known/ard.json"
 ```
 
 ### Validate Nginx
@@ -443,17 +575,17 @@ ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy/ui && test -f .well-known/securit
 gzip static modules. Run the second command only after a manual edit. [Deploy Nginx](#deploy-nginx)
 already validates the site and restarts the service.
 
-```bash
-ssh root@ssh.snapcopy.cc 'nginx -V'
-ssh root@ssh.snapcopy.cc 'cd /etc/nginx/conf.d && nginx -t && systemctl restart nginx && systemctl is-active nginx'
+```cmd
+ssh root@ssh.snapcopy.cc "nginx -V"
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && nginx -t && service nginx restart && service nginx status --no-pager --lines=0"
 ```
 
 ### Verify public settings
 
 **Local · `snap-copy-ops`** — Check the API on the Droplet after startup.
 
-```bash
-ssh root@ssh.snapcopy.cc 'curl --fail --silent --show-error --max-time 10 --include http://127.0.0.1:3000/environment'
+```cmd
+ssh root@ssh.snapcopy.cc "curl --fail --silent --show-error --max-time 10 --include http://127.0.0.1:3000/environment"
 ```
 
 **Local · `snap-copy-ops`** — Repeat through Nginx and Cloudflare.
@@ -471,16 +603,22 @@ check the Cloudflare bypass for `/api/v2/*`. Keep the full server environment pr
 
 ### API and transfer access
 
-**Local · `snap-copy-ops`** — Check startup and test both routes with an unused UUID
-on the Droplet. Keep the logs private.
+**Local · `snap-copy-ops`** — Check startup and test both routes. On the Droplet, `xargs`
+substitutes the same fresh UUID into both URLs. Keep the logs private.
 
-```bash
-ssh root@ssh.snapcopy.cc 'systemctl status snapcopy-api --no-pager'
-ssh root@ssh.snapcopy.cc 'journalctl -u snapcopy-api -n 50 --no-pager'
-ssh root@ssh.snapcopy.cc 'id=$(cat /proc/sys/kernel/random/uuid) && curl --silent --show-error --head --max-time 10 "http://127.0.0.1:3000/transfer/$id" "http://127.0.0.1:3000/secure/transfer/$id"'
+```cmd
+ssh root@ssh.snapcopy.cc "service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "systemctl show snapcopy-api -p ActiveState -p SubState -p NRestarts"
+ssh root@ssh.snapcopy.cc "journalctl -u snapcopy-api -n 50 --no-pager"
+ssh root@ssh.snapcopy.cc "xargs -I UUID curl --silent --show-error --head --max-time 10 http://127.0.0.1:3000/transfer/UUID http://127.0.0.1:3000/secure/transfer/UUID < /proc/sys/kernel/random/uuid"
 ```
 
-**Expected.** The service is active and both requests return `404`. Investigate connection
+**Startup.** Expect `active` and `running`. The unit uses `Restart=always` and `RestartSec=5`.
+Check again after five seconds. If `NRestarts` keeps rising, look for the first Node.js
+error in the journal. Check `/opt/snapcopy/api/dist/main.js` and the dependencies in
+`/opt/snapcopy/api/node_modules` before replacing a working backup.
+
+**Expected.** Both requests return `404`. Investigate connection
 errors or `502` responses. For an active test transfer in the correct mode, expect `204`,
 `Date`, `Transfer-Expires-At` and `Cache-Control: no-store`.
 
@@ -750,33 +888,54 @@ Keep `/secure` and both download routes out of the sitemap with `noindex, nofoll
 that failed after a successful backup. A first installation has no backup. Correct the local
 file and repeat the upload and restart in that case.
 
-**API.** Restore the build and dependencies from `api.bak`. Leave the server's `.env`,
+**API.** Restore the build and dependencies from `api.bak`. Leave `/etc/snapcopy/api.env`,
 service settings and uploads in place.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy && test -s api.bak/dist/main.js && test -d api.bak/node_modules && systemctl stop snapcopy-api' &&
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/' &&
-ssh root@ssh.snapcopy.cc 'systemctl start snapcopy-api && systemctl is-active snapcopy-api'
+**Windows CMD**
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/" && ^
+ssh root@ssh.snapcopy.cc "service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
 ```
 
-**Web app.** Restore the matching browser files from `ui.bak`.
+<details>
+<summary>PowerShell 7+ and Bash</summary>
 
 ```bash
-ssh root@ssh.snapcopy.cc 'cd /var/www/snapcopy && test -s ui.bak/index.html && test ! -L ui && find ui -xdev -mindepth 1 -delete && cp -a ui.bak/. ui/'
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/" &&
+ssh root@ssh.snapcopy.cc "service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
 ```
 
-**API environment.** Restore `.env.bak` and restart the API. If the backup points to
-different storage directories, files uploaded under `v2` will be unavailable until the
-API uses those paths again.
+</details>
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /opt/snapcopy/api && cp -p .env.bak .env && systemctl restart snapcopy-api && systemctl is-active snapcopy-api'
+**Web app.** Restore the browser files from `/var/www/snapcopy.bak` to `/var/www/snapcopy/`.
+Both modes may be unavailable while the files are restored.
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /var/www && test -s snapcopy.bak/index.html && test ! -L snapcopy && find snapcopy -xdev -mindepth 1 -delete && cp -a snapcopy.bak/. snapcopy/"
+```
+
+**API service.** Restore the previous systemd unit and reload it. Restarting the API
+briefly interrupts both sharing modes.
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && cp -p snapcopy-api.service.bak snapcopy-api.service && systemd-analyze verify ./snapcopy-api.service && systemctl daemon-reload && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
+```
+
+**API environment.** Restore `/etc/snapcopy/api.env` from `/etc/snapcopy/api.env.bak`.
+Restarting the API briefly interrupts both modes. If the backup points to different storage
+directories, files uploaded under `v2` will be unavailable until the API uses those paths again.
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && cp -p api.env.bak api.env && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
 ```
 
 **Nginx.** Restore `snapcopy.conf.bak`, validate and restart Nginx.
 
-```bash
-ssh root@ssh.snapcopy.cc 'cd /etc/nginx/conf.d && cp -p snapcopy.conf.bak snapcopy.conf && nginx -t && systemctl restart nginx && systemctl is-active nginx'
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && cp -p snapcopy.conf.bak snapcopy.conf && nginx -t && service nginx restart && service nginx status --no-pager --lines=0"
 ```
 
 **Verify.** Restore any changed service settings and Cloudflare rules. Purge affected URLs
@@ -823,11 +982,11 @@ or DigitalOcean control panel. Recheck the [public site](#public-site) and
 RPM Fusion Free, then install its
 [FFmpeg package](https://download1.rpmfusion.org/free/el/updates/9/x86_64/repoview/ffmpeg.html).
 
-```bash
-ssh root@ssh.snapcopy.cc 'dnf install -y dnf-plugins-core && dnf config-manager --set-enabled crb'
-ssh root@ssh.snapcopy.cc 'dnf install -y epel-release'
-ssh root@ssh.snapcopy.cc 'dnf install -y https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-9.noarch.rpm'
-ssh root@ssh.snapcopy.cc 'dnf install -y ffmpeg && command -v ffmpeg && /usr/bin/ffmpeg -version'
+```cmd
+ssh root@ssh.snapcopy.cc "dnf install -y dnf-plugins-core && dnf config-manager --set-enabled crb"
+ssh root@ssh.snapcopy.cc "dnf install -y epel-release"
+ssh root@ssh.snapcopy.cc "dnf install -y https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-9.noarch.rpm"
+ssh root@ssh.snapcopy.cc "dnf install -y ffmpeg && command -v ffmpeg && /usr/bin/ffmpeg -version"
 ```
 
 **Expected.** The executable path from `command -v ffmpeg` matches `FFMPEG_PATH` in the

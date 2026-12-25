@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Add the production `snapcopy-api.service` systemd unit and document how to install, verify and roll it back.
+
 ### Improved
 
+- Use `service` to control and check the API and Nginx during deployment and rollback. Keep `systemctl` for unit properties, daemon reloads and boot configuration.
 - Group the API, web app, environment and Nginx procedures under Deployment. Preserve earlier links to “Deploy the Environment”. Deploy directly to the live paths with SSH and SCP, refresh each `.bak` backup before uploading and document verification and recovery.
 - Keep a single `api.env` template and the Nginx site `snapcopy.conf` at the project root. Upload both from the root and keep the Mailtrap placeholder in Git.
 - Document Cloudflare DNS, TLS, caching and script settings alongside DigitalOcean firewall and storage checks.
@@ -13,6 +18,10 @@
 
 ### Fixed
 
+- Restore read and directory traversal permissions on the uploaded API build so the `snapcopy` service can load `dist/main.js` after deployment.
+- Serve the browser build directly from `/var/www/snapcopy/`. Align the Nginx root, API `WEB_ROOT`, deployment and verification commands. Back up and restore the site using `/var/www/snapcopy.bak`.
+- Correct the API environment setup, upload and rollback paths to `/etc/snapcopy/api.env` and `/etc/snapcopy/api.env.bak`. Check the systemd environment file and working directory before uploading.
+- Double-quote remote SSH commands and split deployment and rollback chains across lines. Include copyable examples that stop on failure in Windows CMD, PowerShell 7+ and Bash.
 - Send `X-Content-Type-Options: nosniff` once on proxied API responses. Preserve the API's cache policy and close upstream connections when Nginx detects a cancelled request.
 
 ### Technical Changes
