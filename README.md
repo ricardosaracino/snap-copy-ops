@@ -5,6 +5,9 @@ and the 2.0.1 [web app](https://github.com/ricardosaracino/snap-copy-web) and
 [API](https://github.com/ricardosaracino/snap-copy-api). Build each application in its own
 checkout. Pushing to this repository does not deploy a release.
 
+The [SQLite WAL handoff](handoffs/sqlite-wal.md) describes a future storage rollout. The current
+production template does not require a database.
+
 | Task                        | Where to start                                                                                                                                            |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Deploy a release            | [Preflight](#preflight-checks) · [Deploy the API](#deploy-the-api) · [Deploy the web app](#deploy-the-web-app)                                            |
