@@ -4,7 +4,7 @@
 
 ### Added
 
-- Document the [SQLite WAL](handoffs/sqlite-wal.md) migration and rollback checks for existing transfers.
+- Document [SQLite WAL](handoffs/sqlite-wal.md) migration and rollback, including [file UUID checks](handoffs/sqlite-wal.md#file-uuid-checks) for originals and previews.
 - Add the production `snapcopy-api.service` systemd unit and document how to install, verify and roll it back.
 
 ### Improved

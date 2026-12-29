@@ -4,7 +4,7 @@
 
 **Staging and recovery plan for existing v2 transfers.** The production template remains
 unchanged. The candidate API moves transfer access, file deadlines and Secure manifests to
-SQLite. Original files, previews and upload staging stay under the two current roots. Rehearse
+SQLite. Originals and previews move to file UUID paths under the two current roots. Rehearse
 the migration on an isolated host with synthetic Standard, Secure and Reverse Copy transfers.
 
 ## Deployment target
@@ -50,7 +50,8 @@ runuser -u snapcopy -- test -w /var/lib/snapcopy/v2/database
 
 Reserve headroom beyond the shared upload limit for the database, WAL growth, migrations, snapshots
 and ordinary system activity. The current template allows 10 GiB of transfer storage. Measure peak
-usage before setting alerts. Check owner, directory traversal, restrictive file creation and SELinux
+usage before setting alerts. Allow for staging copies of originals and previews.
+Check owner, directory traversal, restrictive file creation and SELinux
 denials under the actual service. Do not weaken confinement to solve a permission issue.
 
 ## 2. Roll out the storage layer
@@ -68,13 +69,15 @@ denials under the actual service. Do not weaken confinement to solve a permissio
 4. Preserve the original retention setting and take a coordinated private snapshot of both
    upload roots with timestamps, permissions and legacy metadata intact. Include the database
    when already initialized. Verify the recovery copy before changing storage.
-5. Use the candidate API's explicit first-install procedure on a verified database directory.
-   Record its identity outside replaceable builds. Import each mode using the
+5. Use `db:init` only for a verified new installation. Use the versioned upgrade procedure for
+   an existing database. Never run initialization to repair an upgrade.
+   Record the database identity outside replaceable builds. Import each mode using the
    [API cutover procedure](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/sqlite-wal.md#cutover-and-recovery).
    Reject unsafe paths, malformed records or mismatched totals. No manual SQL edits.
 6. Before retiring legacy metadata, compare transfer and file counts by mode, used and reserved
    bytes, original file deadlines and sender deadlines. Include files close to expiry. Require
-   a repeatable import after an interrupted run. Preserve the rollback copy outside live storage.
+   a repeatable import after an interrupted run. Complete the [file UUID checks](#file-uuid-checks)
+   before removing old paths. Preserve the rollback copy outside live storage.
 7. Start the API with ingress closed. Require a compatible database identity, schema and
    completed reconciliation. Verify the engine and schema version, WAL mode and per-connection
    `synchronous=FULL`, `foreign_keys=ON` and `busy_timeout=5000` through private startup diagnostics.
@@ -118,6 +121,33 @@ runuser -u snapcopy -- sqlite3 -readonly /var/lib/snapcopy/v2/database/snapcopy.
   live database. Never delete or rotate WAL or SHM files, schedule blind truncation or run a vacuum
   on an almost-full volume.
 
+### File UUID checks
+
+Use the [API migration](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/sqlite-wal.md#cutover-and-recovery)
+to coordinate the database and disk. Do not bulk rename files manually.
+
+1. With writes stopped, inventory each mode separately. Preserve assigned file UUIDs and
+   create a private mapping for files that need one. Verify UUID uniqueness across both
+   roots and exact filename uniqueness within each transfer before changing constraints.
+   Stop on conflicts. Keep the recovery copy and mapping outside both live upload roots.
+2. On staging, interrupt a move between an original and its previews. Resume the import twice.
+   Confirm each original and preview directory now uses the recorded file UUID. Verify sizes,
+   contents, expiry, both preview variants where present, foreign keys and storage totals.
+   Check that encrypted names and the Secure manifest are unchanged.
+3. Exercise the [UUID file routes](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/HTTP.md#file-uuids)
+   through Nginx and Cloudflare. Verify upload limits, routing, authorization and cache bypass
+   for both contracts. Existing transfer links must still work. Check that current clients
+   can share with updated clients without changing the key or the stored bytes.
+4. Replace a file and verify that the old UUID cannot read or delete the replacement.
+   Test a cleanup failure and restart. Confirm that the new file and previews survive,
+   older bytes stay charged until removed and the new UUID stays stable.
+5. Before retiring the v2 compatibility route, verify UUID upload responses, listing,
+   preview, download and delete flows on supported Web, Android and Windows builds.
+   If a client fails, keep that client on the compatible contract and investigate.
+
+Report only aggregate counts and outcomes. Switching the client contract back does not
+restore a previous on-disk layout.
+
 ### Secure manifest checks
 
 Follow the [API manifest handoff](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/secure-manifest.md).
@@ -144,7 +174,7 @@ or a verified SQLite-aware backup tool. Keep snapshots outside the deploy and up
 private access. Verify a separate restore, record the schema and delete the copy after the approved
 recovery window. Never copy only the live database file.
 
-The database and upload roots must describe the same instant. For a coordinated backup,
+Restore the database, UUID mappings, originals and previews from the same instant. For a coordinated backup,
 close ingress, drain the API and stop all writers before capturing both roots and the database.
 During restore, keep the service isolated. Verify identity, schema, integrity, ownership, inventory
 and absolute deadlines. Reconcile changes since the snapshot. Never restore deleted files, reopen
@@ -152,12 +182,12 @@ expired access or extend a deadline. Keep uncertain transfers unavailable.
 
 ## 5. Rollback criteria
 
-| Failure                                       | Response                                                                                                                                                                                             |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Import or verification fails before reopening | Keep traffic stopped. Restore the original application, environment and matching untouched storage snapshot. Verify old links, quotas and expiry before resuming.                                    |
-| Writes or renewals occurred after cutover     | Keep a SQLite-compatible reader. Stop writes and fix forward or use a tested reverse migration at the current state. A code-only downgrade or stale snapshot risks lost uploads and restored access. |
-| Database missing, incompatible or corrupt     | Stop the restart loop. Verify the volume and database identity. Recover a consistent database and file set in isolation. Never reconstruct credentials from directory names.                         |
-| File removal fails                            | Keep expired and deleted data inaccessible. Retain its disk charge, monitor pending cleanup and verify the next sweep retries safely.                                                                |
+| Failure                                       | Response                                                                                                                                                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Import or verification fails before reopening | Keep traffic stopped. Restore the original application, environment and matching untouched storage snapshot, including original file and preview paths. Verify old links, quotas and expiry before resuming.    |
+| Writes or renewals occurred after cutover     | Keep a SQLite-compatible reader. Stop writes and correct the issue or reverse both metadata and paths from the current mapping. A code-only downgrade or stale snapshot risks lost uploads and restored access. |
+| Database missing, incompatible or corrupt     | Stop the restart loop. Verify the volume and database identity. Recover a consistent database and file set in isolation. Never reconstruct credentials from directory names.                                    |
+| File removal fails                            | Keep expired and deleted data inaccessible. Retain its disk charge, monitor pending cleanup and verify the next sweep retries safely.                                                                           |
 
 Record staging results, downtime, recovery decisions and sign-off in the deployment review.
-Do not include transfer identifiers, tokens, filenames, manifest bodies, passphrases or database dumps.
+Exclude transfer and file UUIDs, mappings, tokens, filenames, manifest bodies, passphrases and database dumps.
