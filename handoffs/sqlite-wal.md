@@ -2,8 +2,10 @@
 
 [Ops handoffs](README.md) · [Current layout](../README.md#production-layout) · [API handoff](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/sqlite-wal.md) · [Roadmap](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/ROADMAP.md#sqlite-wal)
 
-**Proposed rollout for a future API build.** This document does not install SQLite or change the
-running service. Rehearse the steps in staging with synthetic transfers before authorizing production.
+**Staging and recovery plan for existing v2 transfers.** The production template remains
+unchanged. The candidate API moves transfer access, file deadlines and Secure manifests to
+SQLite. Original files, previews and upload staging stay under the two current roots. Rehearse
+the migration on an isolated host with synthetic Standard, Secure and Reverse Copy transfers.
 
 ## Deployment target
 
@@ -58,21 +60,25 @@ denials under the actual service. Do not weaken confinement to solve a permissio
    in SQLite 3.51.3 or later, or a verified patched build. The system CLI is optional.
 2. Follow the existing [deployment procedure](../README.md#deployment) for build and environment
    backups, including `/opt/snapcopy/api.bak` and `/etc/snapcopy/api.env.bak`. Keep the environment
-   file root-only. Add the server setting to the template and deployed environment in the future
-   implementation change. Do not expose the path through web settings.
-3. Keep new policies off. Drain active writes. A service restart briefly interrupts both sharing
-   modes and ends active Reverse Copy write sessions. Warn operators that phones may need fresh QR
-   codes. Coordinate uploads and snapshots before any schema migration.
-4. On the first install, use the candidate's explicit initialization procedure only after proving
-   the volume is fresh. Require a recorded database identity for every later start. If the expected
-   file disappears, stop and investigate. Never auto-initialize a replacement during recovery.
-5. Start the single API instance using the existing service workflow. For a change limited to the
-   environment file, restart the service without reloading the unit. Require migration, restoration
-   and policy reconciliation to finish before readiness. Stop a failed restart loop and review
-   private logs before retrying.
-6. Verify the engine and schema version, WAL mode and per-connection `synchronous=FULL`,
-   `foreign_keys=ON` and `busy_timeout=5000` through API startup diagnostics. A separate CLI
-   connection cannot verify the API connection's settings.
+   file root-only. Add the server setting to the template and deployed environment when deploying
+   the SQLite-capable API. Do not expose the path through web settings.
+3. Schedule a maintenance window. Close ingress, drain uploads and downloads and stop the
+   single API process before import. A restart ends Reverse Copy writes. Published originals
+   stay readable after recovery and an active sender may need a new QR code.
+4. Preserve the original retention setting and take a coordinated private snapshot of both
+   upload roots with timestamps, permissions and legacy metadata intact. Include the database
+   when already initialized. Verify the recovery copy before changing storage.
+5. Use the candidate API's explicit first-install procedure on a verified database directory.
+   Record its identity outside replaceable builds. Import each mode using the
+   [API cutover procedure](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/sqlite-wal.md#cutover-and-recovery).
+   Reject unsafe paths, malformed records or mismatched totals. No manual SQL edits.
+6. Before retiring legacy metadata, compare transfer and file counts by mode, used and reserved
+   bytes, original file deadlines and sender deadlines. Include files close to expiry. Require
+   a repeatable import after an interrupted run. Preserve the rollback copy outside live storage.
+7. Start the API with ingress closed. Require a compatible database identity, schema and
+   completed reconciliation. Verify the engine and schema version, WAL mode and per-connection
+   `synchronous=FULL`, `foreign_keys=ON` and `busy_timeout=5000` through private startup diagnostics.
+   Stop a failed restart loop. Never auto-initialize an empty database during recovery.
 
 ## 3. Verify and monitor
 
@@ -97,16 +103,38 @@ runuser -u snapcopy -- sqlite3 -readonly /var/lib/snapcopy/v2/database/snapcopy.
   'PRAGMA journal_mode; PRAGMA user_version; PRAGMA quick_check; PRAGMA foreign_key_check;'
 ```
 
-- Exercise upload, list, preview, download, delete and expiry for Standard and Secure transfers.
-  Verify encrypted filenames and manifests stay intact and published Reverse Copy files survive a
-  restart with writes closed. Test [DB recovery](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/TESTING.md#sqlite-wal-recovery)
-  with disposable data before enabling receipts, then repeat the burn-specific cases before burn.
+- Check upload, list, preview, download, replacement, deletion and expiry in both modes. Use a
+  pre-migration link and its original write token. Verify that an authenticated renewal leaves
+  earlier file deadlines unchanged and that an expired file disappears before the next sweep.
+- Restart with an empty and a populated Reverse Copy transfer. Verify the empty one is reclaimed,
+  the populated one remains readable and neither accepts new writes. Confirm normal live updates
+  after a new receive session starts.
+- Verify that new transfers create no `access.json` files. Test cleanup failures, capacity limits
+  and safe recovery from interruption using the [DB exercise](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/TESTING.md#sqlite-wal-recovery).
 - Monitor free disk and inodes, WAL size over time, checkpoint progress, sustained busy or locked
   errors, commit latency, failed cleanup and restart count. Use aggregate metrics only. Keep the
   default automatic checkpoints initially. Investigate long reads if checkpoint progress stalls.
-- If space runs low, pause new admissions, retain revocation state and recover capacity outside the
+- If space runs low, pause new admissions, preserve transfer state and recover capacity outside the
   live database. Never delete or rotate WAL or SHM files, schedule blind truncation or run a vacuum
   on an almost-full volume.
+
+### Secure manifest checks
+
+Follow the [API manifest handoff](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/secure-manifest.md).
+Only reopen traffic after completing these checks against the candidate build in staging.
+
+1. Before retiring `access.json` and `manifest.json`, compare each imported digest, deadline,
+   receive marker and validated manifest with its source in a private verification process.
+   Report only totals and mismatch counts. Keep unmodified originals in the protected rollback copy.
+2. Verify that Standard rows have no manifest. For Secure rows distinguish a pending upload
+   from a populated `transfers.manifest_json`. A pending publication retains its reservation.
+   Stop the import if a source manifest exists but fails validation.
+3. Use a client to open a pre-migration Secure link with the original key. Check the filename,
+   decrypted preview and downloaded content after restart. Confirm an uploaded file still works
+   when the manifest arrives later. An identical retry returns `204` and a conflict returns `409`.
+4. Confirm new transfers create neither JSON file. Expire one of two files and verify the
+   remaining file still unlocks. Delete the transfer and verify the manifest is inaccessible.
+   Never put keys, links, JSON bodies or SQL row dumps in the rollout report.
 
 ## 4. Backups and recovery
 
@@ -116,20 +144,20 @@ or a verified SQLite-aware backup tool. Keep snapshots outside the deploy and up
 private access. Verify a separate restore, record the schema and delete the copy after the approved
 recovery window. Never copy only the live database file.
 
-A database snapshot does not include uploaded files. For a coordinated recovery point, stop new
-work, drain writers and capture both storage roots with the database at the same point. Keep ingress
-closed during restore. Validate identity, schema, integrity, deadlines, consumption markers and disk
-inventory before reopening. A snapshot taken before a burn could restore access to a consumed file.
-If later revocations cannot be proven, quarantine the affected files and keep them inaccessible.
+The database and upload roots must describe the same instant. For a coordinated backup,
+close ingress, drain the API and stop all writers before capturing both roots and the database.
+During restore, keep the service isolated. Verify identity, schema, integrity, ownership, inventory
+and absolute deadlines. Reconcile changes since the snapshot. Never restore deleted files, reopen
+expired access or extend a deadline. Keep uncertain transfers unavailable.
 
 ## 5. Rollback criteria
 
-| Failure                                        | Response                                                                                                                                                                   |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Migration or identity check fails              | Stop the API restart loop. Preserve the volume and logs. Correct the cause or restore a verified compatible state in isolation.                                            |
-| New API fails before protected transfers exist | Roll back code and environment together using the existing guide after confirming schema compatibility and unchanged ordinary data.                                        |
-| Receipts or burn already in use                | Disable new policy creation. Retain an enforcement-capable reader and cleanup job. Never roll back to a build that can serve protected bytes without checking their state. |
-| Disk removal fails after a confirmed burn      | Keep reads denied, retain pending cleanup and retry. Confirm storage accounting recovers before declaring success.                                                         |
+| Failure                                       | Response                                                                                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Import or verification fails before reopening | Keep traffic stopped. Restore the original application, environment and matching untouched storage snapshot. Verify old links, quotas and expiry before resuming.                                    |
+| Writes or renewals occurred after cutover     | Keep a SQLite-compatible reader. Stop writes and fix forward or use a tested reverse migration at the current state. A code-only downgrade or stale snapshot risks lost uploads and restored access. |
+| Database missing, incompatible or corrupt     | Stop the restart loop. Verify the volume and database identity. Recover a consistent database and file set in isolation. Never reconstruct credentials from directory names.                         |
+| File removal fails                            | Keep expired and deleted data inaccessible. Retain its disk charge, monitor pending cleanup and verify the next sweep retries safely.                                                                |
 
 Record staging results, downtime, recovery decisions and sign-off in the deployment review.
-Do not include transfer identifiers, tokens, filenames, passphrases or database dumps.
+Do not include transfer identifiers, tokens, filenames, manifest bodies, passphrases or database dumps.

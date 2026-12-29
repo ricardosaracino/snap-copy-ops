@@ -4,7 +4,7 @@
 
 ### Added
 
-- Add the [SQLite WAL](handoffs/sqlite-wal.md) deployment and recovery handoff for a future API build.
+- Document the [SQLite WAL](handoffs/sqlite-wal.md) migration and rollback checks for existing transfers.
 - Add the production `snapcopy-api.service` systemd unit and document how to install, verify and roll it back.
 
 ### Improved
