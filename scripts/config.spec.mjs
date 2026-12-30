@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { parseEnv } from 'node:util';
 
 const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+const storageGuide = readFileSync(new URL('../handoffs/sqlite-wal.md', import.meta.url), 'utf8');
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
 const nginx = readFileSync(new URL('../snapcopy.conf', import.meta.url), 'utf8');
 const unit = readFileSync(new URL('../snapcopy-api.service', import.meta.url), 'utf8');
@@ -131,7 +132,10 @@ test('deploys each build to its live directory after refreshing its backup', () 
     const steps = app === 'API'
       ? [
         backup, 'service snapcopy-api stop', upload,
+        'test -s dist/database/install.js',
         'chmod -R a+rX dist && npm ci --omit=dev',
+        '**2. Reset storage on every API deployment.**',
+        '**3. Start and verify.**',
         'service snapcopy-api start && service snapcopy-api status --no-pager --lines=0',
       ]
       : [backup, 'cd /var/www && find snapcopy -xdev -mindepth 1 -delete', upload];
@@ -166,16 +170,60 @@ test('documents the release and its public API base', () => {
   assert.ok(readme.includes(`https://snapcopy.cc${web.API_BASE_URL}`));
 });
 
-test('keeps both versioned upload directories under the writable service path', () => {
+test('keeps SQLite and both upload roots separate under the writable service path', () => {
   const storage = '/var/lib/snapcopy';
   assert.ok(serviceSettings.includes(`ReadWritePaths=${storage}`));
   const root = `${storage}/v${version.split('.')[0]}`;
   assert.equal(api.UPLOAD_DIR, `${root}/uploads`);
   assert.equal(api.SECURE_UPLOAD_DIR, `${root}/secure-uploads`);
-  const paths = `${api.UPLOAD_DIR} ${api.SECURE_UPLOAD_DIR}`;
+  assert.equal(api.NODE_ENV, 'production');
+  assert.equal(api.DATABASE_PATH, `${root}/database/snapcopy.db`);
+  assert.ok(storageGuide.includes(api.DATABASE_PATH));
+  assert.ok(readme.includes(`DATABASE_PATH=${api.DATABASE_PATH}`));
+  const paths = `${api.UPLOAD_DIR} ${api.SECURE_UPLOAD_DIR} ${root}/database`;
   for (const command of ['install -d', 'df -h']) {
     assert.ok(readme.split('\n').some((line) => line.includes(command) && line.includes(paths)));
   }
+});
+
+test('checks every private directory before the offline reset and runs the installer last', () => {
+  const reset = storageGuide.split('## 2. Roll out the storage layer')[1].split('## 3.')[0];
+  let position = -1;
+  for (const step of [
+    'ActiveState --value) == inactive',
+    '--property=User=snapcopy',
+    '--property=Group=snapcopy',
+    '--property=WorkingDirectory=/opt/snapcopy/api',
+    '--property=EnvironmentFile=/etc/snapcopy/api.env',
+    'base=/var/lib/snapcopy/v2',
+    '$UPLOAD_DIR == "$base/uploads"',
+    '$SECURE_UPLOAD_DIR == "$base/secure-uploads"',
+    '$DATABASE_PATH == "$base/database/snapcopy.db"',
+    'dirs=("$base/uploads" "$base/secure-uploads" "$base/database")',
+    'realpath -e -- "$dir"',
+    'snapcopy:snapcopy:700',
+    '/proc/self/mountinfo',
+    'done',
+    'find "$dir" -xdev -mindepth 1 -delete',
+    '[[ -z $leftover ]]',
+    'exec /usr/bin/node dist/database/install.js',
+  ]) {
+    const index = reset.indexOf(step, position + 1);
+    assert.ok(index > position, `Missing or out of order in reset: ${step}`);
+    position = index;
+  }
+  assert.doesNotMatch(unit, /db:init|install\.js|ExecStartPre|\b(rm|find)\b/);
+});
+
+test('requires the clean deployment procedure before starting a restored API build', () => {
+  const rollback = readme.split('### Roll back\n')[1].split('**Web app.**')[0];
+  assert.ok(rollback.includes('test -s api.bak/dist/database/install.js'));
+  assert.ok(rollback.includes('service snapcopy-api stop'));
+  assert.ok(rollback.includes('repeat **steps 2 and 3**'));
+  assert.ok(rollback.includes('[Deploy the API](#deploy-the-api)'));
+  assert.doesNotMatch(rollback, /service snapcopy-api (re)?start/);
+  const stage = deploymentSection('Deploy the API').split('**2. Reset storage')[0];
+  assert.doesNotMatch(stage, /service snapcopy-api (re)?start/);
 });
 
 test('documents one site with the same public root and upstream as the environment', () => {

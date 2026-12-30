@@ -4,18 +4,23 @@
 
 ### Added
 
-- Document [SQLite WAL](handoffs/sqlite-wal.md) migration and rollback, including [file UUID checks](handoffs/sqlite-wal.md#file-uuid-checks) for originals and previews.
+- Add the private `DATABASE_PATH` and document the [SQLite WAL installer](handoffs/sqlite-wal.md), service permissions, monitoring and [file UUID checks](handoffs/sqlite-wal.md#file-uuid-checks).
 - Add the production `snapcopy-api.service` systemd unit and document how to install, verify and roll it back.
+
+### Breaking Changes
+
+- Clear Standard and Secure uploads and recreate SQLite on every API deployment and rollback. Existing shares end immediately. Routine restarts retain unexpired files.
 
 ### Improved
 
+- Check the storage paths, deployment order and rollback procedure in the local configuration tests.
 - Use `service` to control and check the API and Nginx during deployment and rollback. Keep `systemctl` for unit properties, daemon reloads and boot configuration.
 - Group the API, web app, environment and Nginx procedures under Deployment. Preserve earlier links to “Deploy the Environment”. Deploy directly to the live paths with SSH and SCP, refresh each `.bak` backup before uploading and document verification and recovery.
 - Keep a single `api.env` template and the Nginx site `snapcopy.conf` at the project root. Upload both from the root and keep the Mailtrap placeholder in Git.
 - Document Cloudflare DNS, TLS, caching and script settings alongside DigitalOcean firewall and storage checks.
 - Trace support messages through Mailtrap and Proton Mail, including DNS verification, delivery checks and recovery.
 - Add repeatable Lighthouse and Search Console checks for the public site.
-- Distinguish the four public transfer settings from private API capacity and credentials. Document how to verify the 2.0.1 settings and upload errors through the existing `/api/v2` proxy.
+- Distinguish the four public transfer settings from private API capacity and credentials. Document how to verify the settings and upload errors through the existing `/api/v2` proxy.
 
 ### Fixed
 
@@ -37,6 +42,10 @@
 - Consolidate production settings and deployment steps for Snap Copy Web and the Snap Copy API.
 - Document how to stage and roll back builds, check both sharing modes and verify the public site.
 - Add the project guidelines, privacy policy and MIT license.
+
+### Breaking Changes
+
+- Clear Standard and Secure uploads and recreate SQLite on every API deployment and rollback. Existing shares end immediately. Routine restarts retain unexpired files.
 
 ### Improved
 

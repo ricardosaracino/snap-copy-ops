@@ -13,6 +13,10 @@ api.env
 *.tar.gz
 *.zip
 backups/
+database/
+*.db
+*.db-*
+*.db.identity
 uploads/
 secure-uploads/
 .tmp/

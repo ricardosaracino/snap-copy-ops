@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-21
+Last updated: 2026-12-30
 
 This repository documents how to run Snap Copy. The examples use placeholder credentials.
 You can read the guide and run its local checks without providing files, transfer links or
@@ -21,8 +21,11 @@ when checking a deployment.
 
 ## Storage and deletion <!-- #retention -->
 
-The file expiration settings in the guide apply to transfers handled by the API. They do
-not remove copies from Git history, support correspondence or server logs.
+The API enforces a deadline for each uploaded file. The deployment procedure also clears
+all Standard and Secure uploads, previews, temporary files, SQLite metadata and Secure
+manifests on every API deployment or rollback. Existing shares can end before their usual
+expiry. Routine restarts retain unexpired files. Exclude transfer data from deployment
+backups. This procedure leaves downloaded copies, Git history, support mail and logs unchanged.
 
 ## Infrastructure and logs <!-- #providers -->
 

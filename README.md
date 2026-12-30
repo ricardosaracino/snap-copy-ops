@@ -1,12 +1,14 @@
 # Snap Copy Ops
 
-This guide covers [Snap Copy](https://snapcopy.cc/) production configuration [2.0.0](VERSION)
-and the 2.0.1 [web app](https://github.com/ricardosaracino/snap-copy-web) and
-[API](https://github.com/ricardosaracino/snap-copy-api). Build each application in its own
-checkout. Pushing to this repository does not deploy a release.
+This guide covers [Snap Copy](https://snapcopy.cc/) production configuration [2.0.0](VERSION),
+the [web app](https://github.com/ricardosaracino/snap-copy-web) and the
+[SQLite-backed API](https://github.com/ricardosaracino/snap-copy-api). Build each application
+in its own checkout. Pushing to this repository does not deploy a release.
 
-The [SQLite WAL handoff](handoffs/sqlite-wal.md) describes a future storage rollout. The current
-production template does not require a database.
+**Every API deployment permanently clears all transfers.** This includes redeploying the
+same build and rolling back. Stop the API, clear Standard and Secure uploads and SQLite,
+then install the target build's complete schema. Follow the [SQLite WAL runbook](handoffs/sqlite-wal.md).
+Normal restarts, reboots and web-only or configuration-only changes keep the existing store.
 
 | Task                        | Where to start                                                                                                                                            |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -24,7 +26,8 @@ production template does not require a database.
 
 Cloudflare forwards HTTPS requests to Nginx on a DigitalOcean Droplet running Rocky Linux 9.
 Nginx serves the Angular app and proxies `/api/v2/` to NestJS on the same host. The API stores
-transfers on disk and sends support messages through Mailtrap.
+transfer metadata in SQLite WAL, originals and previews in private directories, and sends
+support messages through Mailtrap.
 
 | Component                                  | Production setting                |
 |--------------------------------------------|-----------------------------------|
@@ -38,6 +41,7 @@ transfers on disk and sends support messages through Mailtrap.
 | API working directory                      | `/opt/snapcopy/api`               |
 | [API environment template](api.env)        | `/etc/snapcopy/api.env`           |
 | Transfer storage root                      | `/var/lib/snapcopy/v2/`           |
+| [SQLite WAL](handoffs/sqlite-wal.md)       | `/var/lib/snapcopy/v2/database/snapcopy.db` |
 
 Run SSH and SCP from the named local checkout with OpenSSH in Windows CMD, PowerShell 7+
 or Bash. The [public site checks](#public-site) require Bash.
@@ -57,15 +61,15 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
   [API environment](#deploy-the-environment) and [Nginx site](#deploy-nginx) before
   [checking both modes](#api-and-transfer-access). If checks fail, restore the saved layout
   and [roll back](#roll-back) the affected configuration files.
-- **Storage.** [Deploy the environment](#deploy-the-environment) to use fresh directories
-  under `/var/lib/snapcopy/v2/`. Transfers outside these directories become unavailable
-  after the API restarts. Leave the old files in place.
-- **From 2.0.0 to 2.0.1.** Keep the `/api/v2` proxy.
-  The [public settings endpoint](#public-transfer-settings) needs no new variable or Nginx
-  location. You can apply the [Nginx header and cancellation changes](#deploy-nginx)
-  separately. Both modes now return [upload error codes](#api-errors) and per-file metadata.
-  Confirm clients read `slug` in upload responses and listings. The new web build
-  also needs `expiresAt` in upload responses to enable sharing.
+- **Storage.** The API requires `DATABASE_PATH` and the current schema (3). Use the
+  [private paths](#api-environment) in the production template. There is no migration.
+  Announce downtime and loss of active transfers before closing traffic.
+- **Clients.** Coordinate API, Web, Windows and Android on the UUID-only `/api/v2` contract.
+  Uploads and listings return `uuid` for file requests and a separate `filename`.
+  Check [client readiness](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/handoffs/project-suite.md#release-sequence)
+  and test both modes before opening traffic.
+- **Receive.** Verify a WebSocket upgrade through the public proxy. The supplied Nginx
+  template lacks explicit upgrade forwarding for `/api/v2/events`. See the [runbook](handoffs/sqlite-wal.md).
 - **From before 2.0.0.** Replace any old `/api` [web build override](#web-build), review the
   [Nginx site](#nginx-reference-configuration) and save the [Cloudflare rules](#cache-rules-and-html).
   Bypass the cache for `/api/v2/*` before deploying.
@@ -83,32 +87,33 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
 **Local · `snap-copy-ops`** — Check the services and available space on the Droplet.
 If `service` is missing, install `initscripts-service` on the Rocky Linux 9 Droplet
 before deploying. The status checks use `--lines=0` to omit journal entries.
-Before the first v2 storage deployment, run the [directory setup](#deploy-the-environment)
-below so both paths exist.
+Run the [one-time directory setup](#deploy-the-environment) so all three private paths
+exist. Check the embedded SQLite version using the [runbook](handoffs/sqlite-wal.md).
 
 ```cmd
 ssh root@ssh.snapcopy.cc "service nginx status --no-pager --lines=0"
 ssh root@ssh.snapcopy.cc "service snapcopy-api status --no-pager --lines=0"
-ssh root@ssh.snapcopy.cc "df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads"
+ssh root@ssh.snapcopy.cc "df -h --output=target,avail,pcent,iavail,ipcent /opt/snapcopy/api /var/www/snapcopy/ /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads /var/lib/snapcopy/v2/database"
 ```
 
-**Expected.** Both services report `active (running)`. Allow space and inodes for a full copy of each
-directory, dependencies, uploads and previews. The API storage budget covers only the uploads.
+**Expected.** Both services report `active (running)` on an existing installation. Allow
+space and inodes for build backups, dependencies, uploads and previews. Reserve additional
+space for SQLite and WAL growth outside the transfer budget.
 
 If video previews are enabled, set `FFMPEG_PATH` when needed and confirm the video tests run.
 Check [FFmpeg](#optional-video-previews) on the Droplet before stopping the API.
 
 ## Deployment
 
-Each deployment uses SSH to replace the old `.bak` with a copy of the live file or directory,
-then SCP to upload directly to production. Copy the whole block for your shell. The `&&`
+On existing installations, SSH replaces each build or configuration `.bak` with the live copy,
+then SCP uploads the new files. Follow the instructions for your type of deployment. The `&&`
 between steps stops the sequence on failure. In CMD, keep `^` as the last character on each
 continued line. For PowerShell 7+ or Bash, expand the block below the CMD example.
 
 To run only the backup, copy the first line through its closing double quote.
 
-**Stop on error.** If the backup succeeded but a later step fails,
-[restore the backup](#roll-back) before retrying.
+**Stop on error.** Keep traffic closed and [check recovery](#roll-back) before retrying.
+Build and configuration backups never include transfer data.
 
 For a release, check the [upgrade requirements](#upgrade-requirements) and
 [preflight checks](#preflight-checks). Deploy the API before the web app in one maintenance
@@ -117,7 +122,7 @@ window. Deploy the API environment, systemd unit or Nginx site only when that fi
 ### Deploy the API
 
 **Local · `snap-copy-api`** — Run the checks, build and review the audit. `npm run check`
-ends with `npm run build`. Confirm `dist/main.js` exists before deploying.
+ends with `npm run build`. Confirm `dist/main.js` and `dist/database/install.js` exist.
 
 ```bash
 npm ci
@@ -125,11 +130,16 @@ npm run check
 npm audit
 ```
 
-**Deploy.** Back up to `/opt/snapcopy/api.bak`, replace the build and install production
-dependencies. After SCP, `chmod -R a+rX dist` lets the `snapcopy` service account traverse
-the build directories and read `dist/main.js` even if the upload restricted access to root.
-Both sharing modes are offline from stop to start. The build deployment leaves
-`/etc/snapcopy/api.env` and uploads in place.
+**1. Stop and stage.** Close traffic. Back up the build to `/opt/snapcopy/api.bak`,
+stop the API, replace the build and install production dependencies. These commands
+deliberately leave the API stopped. Both modes are offline until verification finishes.
+Have the [environment](#deploy-the-environment) and [unit](#deploy-the-api-service) ready.
+
+On a new host, provision the `snapcopy` account and group, create the empty
+`/opt/snapcopy/api` directory readable by that account, and install the environment
+and unit without starting the service. Start the block at `scp` only on a first install.
+When updating either configuration file alongside a build, keep the API stopped and
+follow the offline instructions below before step 2.
 
 **Windows CMD**
 
@@ -137,7 +147,7 @@ Both sharing modes are offline from stop to start. The build deployment leaves
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" && ^
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" && ^
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ && ^
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && chmod -R a+rX dist && npm ci --omit=dev && service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/database/install.js && chmod -R a+rX dist && npm ci --omit=dev"
 ```
 
 <details>
@@ -147,12 +157,27 @@ ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && chmod 
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" &&
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" &&
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ &&
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && chmod -R a+rX dist && npm ci --omit=dev && service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/database/install.js && chmod -R a+rX dist && npm ci --omit=dev"
 ```
 
 </details>
 
-**Verify.** Expect `active (running)`. Check [public settings](#verify-public-settings) and
+**2. Reset storage on every API deployment.** On the Droplet, run section 2 of the
+[SQLite WAL runbook](handoffs/sqlite-wal.md). Clear both upload roots including hidden
+files, then clear the private database directory including the identity and WAL sidecars.
+The block runs the compiled `db:init` installer as `snapcopy`. Require successful initialization
+of the selected build's schema before starting the service. Never run this step on a restart.
+
+**3. Start and verify.** Local · `snap-copy-api` · CMD, PowerShell 7+ or Bash. Run only
+after step 2 succeeds. On first install, also [enable the service at boot](#deploy-the-api-service)
+after verification.
+
+```cmd
+ssh root@ssh.snapcopy.cc "service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+```
+
+Expect `active (running)` and the correct schema with WAL enabled. Check that previous
+links fail, then check [public settings](#verify-public-settings) and
 [transfers in both modes](#api-and-transfer-access) with the matching web build.
 
 ### Deploy the web app
@@ -208,29 +233,34 @@ ssh root@ssh.snapcopy.cc "systemctl show snapcopy-api -p WorkingDirectory -p Env
 **Expected.** `WorkingDirectory` is `/opt/snapcopy/api` and `EnvironmentFiles` includes
 `/etc/snapcopy/api.env`. Resolve any mismatch before uploading.
 
-**One-time storage setup.** Create the two private v2 directories on the Droplet.
-Use the API service account in place of `snapcopy` if it differs. Check that systemd
-does not override `UPLOAD_DIR` or `SECURE_UPLOAD_DIR` with other paths.
+**One-time storage setup.** Verify the parent directories are real, local and controlled
+by root. Create the three dedicated directories for `snapcopy:snapcopy` on the Droplet.
+Check systemd has no overrides for `UPLOAD_DIR`, `SECURE_UPLOAD_DIR` or `DATABASE_PATH`.
 
 ```cmd
-ssh root@ssh.snapcopy.cc "install -d -m 0700 -o snapcopy /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads"
+ssh root@ssh.snapcopy.cc "install -d -m 0700 -o snapcopy -g snapcopy /var/lib/snapcopy/v2/uploads /var/lib/snapcopy/v2/secure-uploads /var/lib/snapcopy/v2/database"
 ```
 
 **First installation only.** If `/etc/snapcopy/api.env` is missing, create the directory
-and a root-only file for systemd. Then start the deployment at `scp`. If the unit is also
-missing, run just the `scp` command without the trailing operators, then
-[install the API service](#deploy-the-api-service).
+and a root-only file for systemd. Follow the offline instructions below.
 
 ```cmd
 ssh root@ssh.snapcopy.cc "mkdir -p -m 0750 /etc/snapcopy && cd /etc/snapcopy && test ! -e api.env && test ! -L api.env && install -m 0600 -o root -g root /dev/null api.env"
 ```
 
-**Deploy.** Back up to `/etc/snapcopy/api.env.bak` and overwrite `/etc/snapcopy/api.env`.
-Restarting the API briefly interrupts both sharing modes.
-
 Before uploading, replace `REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT` with the Mailtrap token
 or omit the line if the service receives it separately. **Git tracks the local template.**
 Restore the placeholder immediately after the upload attempt and never stage credentials.
+
+**During an API deployment or first installation.** With the service stopped, run only
+the backup line (existing file only) and the `scp` line below, each without trailing shell
+operators. Verify root ownership, mode `0600`, the three paths and removal of the placeholder.
+Continue with the [unit](#deploy-the-api-service) or [API deployment](#deploy-the-api).
+Do not run the restart line before initializing SQLite.
+
+**Configuration-only change.** Use the full block only for an existing working store
+with unchanged storage paths. Restarting the API briefly interrupts both modes and closes
+Receive intake. It preserves unexpired files.
 
 **Windows CMD**
 
@@ -260,12 +290,20 @@ Check [support email](#verify-support-email) if mail settings changed.
 **Local · `snap-copy-ops`** — Install [`snapcopy-api.service`](snapcopy-api.service) at
 `/etc/systemd/system/snapcopy-api.service` on the Droplet. The unit runs
 `/usr/bin/node dist/main.js` as user and group `snapcopy` in `/opt/snapcopy/api`.
-Confirm the account exists, the build and dependencies are readable, and the
-[environment file and storage directories](#deploy-the-environment) are ready.
+Confirm the account exists and the [environment file and storage directories](#deploy-the-environment)
+are ready. The build and dependencies must be readable before the first start.
 
-**Deploy.** Back up the unit to `snapcopy-api.service.bak`, upload the change and verify it
-before reloading systemd. Restarting the API briefly interrupts both sharing modes.
-For a first installation, start at `scp`.
+**During an API deployment or first installation.** Keep the API stopped. Run the backup
+line (existing unit only) and the `scp` line from the block below without trailing shell
+operators. Validate and reload the unit with this separate command, then continue the
+[API deployment](#deploy-the-api). Skip the restart block.
+
+```cmd
+ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && systemd-analyze verify ./snapcopy-api.service && systemctl daemon-reload"
+```
+
+**Unit-only change.** Use the full block only with an existing working store. The restart
+briefly interrupts both modes. Never add cleanup or initialization to the service unit.
 
 **Windows CMD**
 
@@ -379,12 +417,13 @@ before you [deploy the environment](#deploy-the-environment).
 
 - **Mail.** Check the [Mailtrap settings](#mailtrap-and-proton-mail). Keep the environment
   file and its backup readable only by root (`0600`).
-- **Paths.** Under `/var/lib/snapcopy/v2/`, Standard Share uses `uploads/` and Secure Share
-  uses `secure-uploads/`. Keep both directories private to the service account (`0700`),
-  outside the web root and builds, with no symlinks in their paths. Set
-  `WEB_ROOT=/var/www/snapcopy/` so the API checks both storage paths against the Nginx root.
-  The unit uses `ProtectSystem=strict` and allows writes under `/var/lib/snapcopy` through
-  `ReadWritePaths`. Keep both storage directories under that path.
+- **Paths.** Use `UPLOAD_DIR=/var/lib/snapcopy/v2/uploads`,
+  `SECURE_UPLOAD_DIR=/var/lib/snapcopy/v2/secure-uploads` and
+  `DATABASE_PATH=/var/lib/snapcopy/v2/database/snapcopy.db`. The three private directories
+  must be separate, local and owned by the service account (`0700`). Use no symlinks.
+  Keep them outside the build and `WEB_ROOT=/var/www/snapcopy/`. The unit uses
+  `ProtectSystem=strict` with `ReadWritePaths=/var/lib/snapcopy`. Keep SQLite files private
+  (`0600`). See the [SQLite WAL runbook](handoffs/sqlite-wal.md) for initialization.
 - **Capacity.** Both modes share 10 GiB of storage, 16 simultaneous uploads and 10,000
   active transfers by default. Move any custom budget from the ignored `SECURE_STORAGE_BYTES`
   to `MAX_STORAGE_BYTES`. Reserve space for metadata, temporary files, releases and other apps.
@@ -616,8 +655,10 @@ ssh root@ssh.snapcopy.cc "journalctl -u snapcopy-api -n 50 --no-pager"
 ssh root@ssh.snapcopy.cc "xargs -I UUID curl --silent --show-error --head --max-time 10 http://127.0.0.1:3000/transfer/UUID http://127.0.0.1:3000/secure/transfer/UUID < /proc/sys/kernel/random/uuid"
 ```
 
-**Startup.** Expect `active` and `running`. The unit uses `Restart=always` and `RestartSec=5`.
-Check again after five seconds. If `NRestarts` keeps rising, look for the first Node.js
+**Startup.** Expect `active` and `running`. Check the current startup entry for
+`SQLite <engine>, schema 3, WAL enabled`. On a failed restart check `DATABASE_PATH`,
+the identity file, permissions and embedded engine. Never clear storage to fix a restart.
+The unit uses `Restart=always` and `RestartSec=5`. Check again after five seconds. If `NRestarts` keeps rising, look for the first Node.js
 error in the journal. Check `/opt/snapcopy/api/dist/main.js` and the dependencies in
 `/opt/snapcopy/api/node_modules` before replacing a working backup.
 
@@ -629,7 +670,7 @@ errors or `502` responses. For an active test transfer in the correct mode, expe
 
 1. **Upload.** Send a small image. Check `POST /api/v2/upload/:uuid` or
    `POST /api/v2/secure/upload/:uuid` in the Network panel. Expect HTTP 200 and one object
-   with `slug`, `filename`, `size`, `expiresAt`, `thumbnailUrl` and `thumbnailLargeUrl`.
+   with `uuid`, `filename`, `size`, `expiresAt`, `thumbnailUrl` and `thumbnailLargeUrl`.
    **Completed** and the local expiry should appear immediately. The sender should make
    no download requests, including on retry.
 2. **Pause and resume.** Start a second upload. Throttle the connection if needed. Check
@@ -637,8 +678,8 @@ errors or `502` responses. For an active test transfer in the correct mode, expe
    can be shared while paused once any Secure manifest is saved. **Continue** restarts
    only the interrupted file before proceeding through the queue.
 3. **Receive.** Open the QR link on another device. Match the first upload to the
-   recipient's `files` entry by `slug`. Check that previews and downloads use the same
-   slug and the filenames display correctly. In Secure Share, unlock with the separately
+   recipient's `files` entry by `uuid`. Check that previews and downloads use the same
+   file UUID and the filenames display correctly. In Secure Share, unlock with the separately
    shared key, select **Relock** and unlock again.
 4. **Download.** Save one file, then use **Download** for the remaining checked files.
    Compare the bytes with the originals. Repeating a completed selection should ask for
@@ -649,7 +690,7 @@ errors or `502` responses. For an active test transfer in the correct mode, expe
    uploads must leave the deadline unchanged. A later successful upload can extend access
    without changing the first file's expiry.
 6. **Delete.** Cancel a removal and confirm no `DELETE` was sent. Start a third upload,
-   pause it and confirm **Delete All**. Expect one `DELETE /upload/:uuid/:slug` under
+   pause it and confirm **Delete All**. Expect one `DELETE /upload/:uuid/:fileUuid` under
    the mode's API base per completed file, starting at the bottom. Pending and failed
    uploads clear locally. A `404` counts as removed. Other errors leave the row available
    for retry. The transfer stays open for new uploads.
@@ -887,31 +928,36 @@ Keep `/secure` and both download routes out of the sitemap with `noindex, nofoll
 
 ### Roll back
 
-**Local · `snap-copy-ops`** — Stay in maintenance. Run only the commands for the components
-that failed after a successful backup. A first installation has no backup. Correct the local
-file and repeat the upload and restart in that case.
+**Local · `snap-copy-ops`** — Stay in maintenance. Restore only failed components with
+verified backups. For a first installation, correct the problem and complete the original
+procedure. Use the configuration restart commands only when the same build and verified
+store remain in place.
 
-**API.** Restore the build and dependencies from `api.bak`. Leave `/etc/snapcopy/api.env`,
-service settings and uploads in place.
+**API.** A rollback is a new deployment and invalidates all transfers. Restore only a
+verified UUID-capable build with its installer and dependencies from `api.bak`. Review the
+[rollback criteria](handoffs/sqlite-wal.md). If the backup lacks the installer, keep
+traffic closed and deploy a corrected build. The following commands leave the API stopped.
 
 **Windows CMD**
 
 ```cmd
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/" && ^
-ssh root@ssh.snapcopy.cc "service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 
 <details>
 <summary>PowerShell 7+ and Bash</summary>
 
 ```bash
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/" &&
-ssh root@ssh.snapcopy.cc "service snapcopy-api start && service snapcopy-api status --no-pager --lines=0"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 
 </details>
+
+With the matching unit and environment in place, repeat **steps 2 and 3** of
+[Deploy the API](#deploy-the-api) with the restored build. Initialize its empty schema
+and verify startup. Restore the matching clients before reopening traffic.
 
 **Web app.** Restore the browser files from `/var/www/snapcopy.bak` to `/var/www/snapcopy/`.
 Both modes may be unavailable while the files are restored.
@@ -928,8 +974,8 @@ ssh root@ssh.snapcopy.cc "cd /etc/systemd/system && cp -p snapcopy-api.service.b
 ```
 
 **API environment.** Restore `/etc/snapcopy/api.env` from `/etc/snapcopy/api.env.bak`.
-Restarting the API briefly interrupts both modes. If the backup points to different storage
-directories, files uploaded under `v2` will be unavailable until the API uses those paths again.
+Check that the backup points to the same three private paths and supports the current build.
+If paths differ, stop and correct the environment. Never reconnect an old store.
 
 ```cmd
 ssh root@ssh.snapcopy.cc "cd /etc/snapcopy && cp -p api.env.bak api.env && service snapcopy-api restart && service snapcopy-api status --no-pager --lines=0"
@@ -944,13 +990,6 @@ ssh root@ssh.snapcopy.cc "cd /etc/nginx/conf.d && cp -p snapcopy.conf.bak snapco
 **Verify.** Restore any changed service settings and Cloudflare rules. Purge affected URLs
 and repeat the [release checks](#verify-and-roll-back) in both modes with the restored
 API prefix. Browser cache lifetimes still apply.
-
-**Restoring 2.0.0.** Keep the `/api/v2` proxy and restore the matching web build. That API
-uses the previous file identifier field and predates `GET /environment`, upload error codes
-and per-file deadlines in upload responses.
-Skip the public settings and upload metadata checks for that version. Reload both browser
-sessions and verify uploads, downloads, deletion and expiration in both modes before ending
-maintenance.
 
 ## Rocky Linux 9
 
