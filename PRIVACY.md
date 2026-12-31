@@ -1,4 +1,4 @@
-# Privacy Policy
+# Snap Copy Ops Privacy Policy
 
 Last updated: 2026-12-30
 

@@ -10,6 +10,10 @@ same build and rolling back. Stop the API, clear Standard and Secure uploads and
 then install the target build's complete schema. Follow the [SQLite WAL runbook](handoffs/sqlite-wal.md).
 Normal restarts, reboots and web-only or configuration-only changes keep the existing store.
 
+**[Preflight checks](#preflight-checks)** · [Production layout](#production-layout) · [Deployment](#deployment) · [Verification and rollback](#verify-and-roll-back) · [Lighthouse](#lighthouse-and-search-console) · [Local checks](#local-checks)
+
+[Privacy policy](PRIVACY.md) · [MIT license](LICENSE) · [Agent guide](AGENTS.md) · [Changelog](CHANGES.md)
+
 | Task                        | Where to start                                                                                                                                            |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Deploy a release            | [Preflight](#preflight-checks) · [Deploy the API](#deploy-the-api) · [Deploy the web app](#deploy-the-web-app)                                            |
@@ -18,9 +22,6 @@ Normal restarts, reboots and web-only or configuration-only changes keep the exi
 | Recover from a failure      | [Roll back](#roll-back)                                                                                                                                   |
 | Review application settings | [Web build](#web-build) · [Public transfer limits](#public-transfer-settings) · [Nginx routing](#routing-and-response-headers)                            |
 | Review infrastructure       | [Droplet](#digitalocean-droplet) · [Cloudflare](#cloudflare) · [Mailtrap and Proton Mail](#mailtrap-and-proton-mail)                                      |
-
-[Production layout](#production-layout) · [Lighthouse](#lighthouse-and-search-console) ·
-[Local checks](#local-checks) · [Privacy Policy](#privacy-policy) · [License](#license)
 
 ## Production layout
 
@@ -1145,6 +1146,4 @@ The [Privacy Policy](PRIVACY.md) covers repository activity, diagnostics and con
 
 ## License
 
-Snap Copy Ops is licensed under the [MIT License](LICENSE).
-
-Copyright (c) 2026 Ricardo Saracino.
+[MIT License](LICENSE) · Copyright © 2026 Ricardo Saracino

@@ -1,5 +1,17 @@
 # Agent instructions for Snap Copy Ops
 
+## Start here
+
+[README](README.md) · [Privacy policy](PRIVACY.md) · [License](LICENSE) · [Handoffs](handoffs/README.md) · [Changelog](CHANGES.md)
+
+Before editing, run `git status --short` and review the relevant diff. Preserve unrelated changes.
+
+| Task                | Where to start                                                                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Production settings | Compare [Nginx](snapcopy.conf), the [service unit](snapcopy-api.service) and the [environment template](api.env) with the [production layout](README.md#production-layout).       |
+| Transfer storage    | Check the [SQLite runbook](handoffs/sqlite-wal.md) before editing deployment or rollback instructions. API deployments start empty. Ordinary restarts preserve the current store. |
+| Verification        | Run `node --test scripts/config.spec.mjs` locally. The tests read README headings, examples and file links. Report any live checks separately.                                    |
+
 ## Project scope
 
 Keep changes in this repository. Treat other projects as read-only references, including when
@@ -37,7 +49,13 @@ When intent is unclear, answer the question and stop.
   `Last updated: YYYY-MM-DD` line, second-level sections and `<support@snapcopy.cc>`. Preserve
   existing section IDs on edits.
 
-## Commit Messages
+## Documentation and handoff
+
+- Keep the README introduction and navigation above the detailed sections. Preserve section anchors, examples and third-party notices. Keep policy dates and stable section IDs intact when reformatting.
+- Check relative links, heading targets and the final diff. Keep policy wording and licensing terms intact during layout changes.
+- Summarize the change, checks run, remaining risks and next step if work is unfinished. Distinguish local validation from actions actually taken on a host.
+
+## Commit messages
 
 - Never create or amend a Git commit.
 - Leave all changes uncommitted for manual review.
