@@ -74,7 +74,7 @@ The final command runs the compiled installer behind `npm run db:init`.
   cd /opt/snapcopy/api
   [[ $(systemctl show snapcopy-api -p LoadState --value) == loaded ]]
   [[ $(systemctl show snapcopy-api -p ActiveState --value) == inactive ]]
-  [[ -s dist/main.js && -s dist/openapi.yaml && -s dist/database/install.js && -d node_modules ]]
+  [[ -s dist/main.js && -s dist/openapi.yaml && -s dist/database/install.js && -s dist/database/sqlite.worker.js && -d node_modules ]]
   [[ $(stat -c '%U:%a' /etc/snapcopy/api.env) == root:600 ]]
   if grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT /etc/snapcopy/api.env; then exit 1; fi
   systemd-run --unit=snapcopy-db-init --wait --pipe --collect \
@@ -86,7 +86,7 @@ base=/var/lib/snapcopy/v2
 [[ $NODE_ENV == production && $WEB_ROOT == /var/www/snapcopy/ ]]
 [[ $UPLOAD_DIR == "$base/uploads" && $SECURE_UPLOAD_DIR == "$base/secure-uploads" ]]
 [[ $DATABASE_PATH == "$base/database/snapcopy.db" ]]
-[[ -r dist/main.js && -r dist/openapi.yaml && -r dist/database/install.js ]]
+[[ -r dist/main.js && -r dist/openapi.yaml && -r dist/database/install.js && -r dist/database/sqlite.worker.js ]]
 /usr/bin/node -e '
   const [a,b,c] = process.versions.sqlite.split(".").map(Number)
   if (!(a > 3 || (a === 3 && (b > 51 || (b === 51 && c >= 3))))) process.exit(1)

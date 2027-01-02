@@ -69,6 +69,7 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
   Uploads and listings return `uuid` for file requests and a separate `filename`.
   Check [client readiness](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/handoffs/project-suite.md#release-sequence)
   and test both modes before opening traffic.
+- **Logs.** Keep site access logging off. Protect error logs and external diagnostics, which can include private paths.
 - **Live updates.** Install the [Nginx site](#deploy-nginx) before testing intake and receipts.
   Set `EVENT_ORIGINS=https://snapcopy.cc`. Bypass the cache for `/api/v2/*` and allow
   WebSocket upgrades at the edge. Follow the [delivery checks](#delivery-checks).
@@ -82,6 +83,21 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
 2. Check that `/opt/snapcopy/api` and `/var/www/snapcopy/` are ordinary directories.
    Keep uploads outside both. The `dist` directory and web root must contain only generated
    files because deployment clears them after backup.
+
+3. Before releasing the matching clients, check the signed APK the Web footer links to.
+   With Android Build Tools on `PATH` (or `AAPT2` set to the full path to `aapt2`), run
+   the following from the Ops checkout. Supply the local Android and Web directories if
+   they differ from the example. Run after signing and before reopening traffic.
+
+```bash
+node scripts/check-apk.mjs ../snap-copy-android ../snap-copy-web
+```
+
+The [APK check](scripts/check-apk.mjs) compares the application ID, version name and code,
+SHA-256 file and both App Links documents. It does not sign or publish anything. Use the
+[Android release procedure](https://github.com/ricardosaracino/snap-copy-android/blob/main/docs/github-releases.md)
+to verify the signing certificate and publish the signed APK and checksum together. Verify
+the Windows Store package separately with the [submission checklist](https://github.com/ricardosaracino/snap-copy-windows/blob/main/docs/store/SUBMISSION.md).
 
 **Local · `snap-copy-ops`** — Check the services and available space on the Droplet.
 If `service` is missing, install `initscripts-service` on the Rocky Linux 9 Droplet
@@ -121,7 +137,7 @@ window. Deploy the API environment, systemd unit or Nginx site only when that fi
 ### Deploy the API
 
 **Local · `snap-copy-api`** — Run the checks, build and review the audit. `npm run check`
-ends with `npm run build`. Confirm `dist/main.js`, `dist/openapi.yaml` and `dist/database/install.js` exist.
+ends with `npm run build`. Confirm `dist/main.js`, `dist/openapi.yaml`, `dist/database/install.js` and `dist/database/sqlite.worker.js` exist.
 
 ```bash
 npm ci
@@ -146,7 +162,7 @@ follow the offline instructions below before step 2.
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" && ^
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" && ^
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ && ^
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && test -s dist/database/sqlite.worker.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
 ```
 
 <details>
@@ -156,7 +172,7 @@ ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" &&
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" &&
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ &&
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && test -s dist/database/sqlite.worker.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
 ```
 
 </details>
@@ -963,7 +979,7 @@ traffic closed and deploy a corrected build. The following commands leave the AP
 **Windows CMD**
 
 ```cmd
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -s api.bak/dist/database/sqlite.worker.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 
@@ -971,7 +987,7 @@ ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_module
 <summary>PowerShell 7+ and Bash</summary>
 
 ```bash
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -s api.bak/dist/database/sqlite.worker.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 
@@ -1155,7 +1171,7 @@ linked configuration without contacting the site. [Validate Nginx](#validate-ngi
 Droplet to check the installed modules and certificate paths.
 
 ```bash
-node --test scripts/config.spec.mjs
+node --test scripts/config.spec.mjs scripts/check-apk.spec.mjs
 git diff --check
 ```
 
@@ -1167,4 +1183,4 @@ The [Privacy Policy](PRIVACY.md) covers repository activity, diagnostics and con
 
 ## License
 
-[MIT License](LICENSE) · Copyright © 2026 Ricardo Saracino
+[MIT License](LICENSE) · Copyright © 2026–2027 Ricardo Saracino

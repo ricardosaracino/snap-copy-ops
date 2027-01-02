@@ -4,6 +4,8 @@
 
 ### Added
 
+- Check APK version, application ID, checksum and App Links against the source checkouts. Check the SQLite worker before reset and rollback.
+
 - Document [sender recovery](handoffs/sender-recovery.md), per-file receipts and burn after a confirmed save.
 - Add the private `DATABASE_PATH` and document the [SQLite WAL installer](handoffs/sqlite-wal.md), service permissions, monitoring and [file UUID checks](handoffs/sqlite-wal.md#file-uuid-checks).
 - Add the production `snapcopy-api.service` systemd unit and document how to install, verify and roll it back.

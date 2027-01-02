@@ -31,8 +31,7 @@ backups. This procedure leaves downloaded copies, Git history, support mail and 
 
 The example uses Cloudflare for traffic delivery and DigitalOcean for hosting. Servers and
 proxies may process IP addresses, requested paths and browser information. The example disables
-Nginx access logging for the API, event upgrades and the client shell used by transfer
-links. Edge and error logs can still include paths. Keep authorization headers, claims,
+site-wide Nginx access logging. Edge and error logs can still include paths. Keep authorization headers, claims,
 request bodies and WebSocket frames out of diagnostics. Restrict access to those logs and remove identifying details before
 sharing diagnostics.
 

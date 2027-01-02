@@ -132,7 +132,9 @@ test('deploys each build to its live directory after refreshing its backup', () 
     const steps = app === 'API'
       ? [
         backup, 'service snapcopy-api stop', upload,
+        'test -s dist/openapi.yaml',
         'test -s dist/database/install.js',
+        'test -s dist/database/sqlite.worker.js',
         'chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts',
         '**2. Reset storage on every API deployment.**',
         '**3. Start and verify.**',
@@ -217,7 +219,10 @@ test('checks every private directory before the offline reset and runs the insta
 
 test('requires the clean deployment procedure before starting a restored API build', () => {
   const rollback = readme.split('### Roll back\n')[1].split('**Web app.**')[0];
-  assert.ok(rollback.includes('test -s api.bak/dist/database/install.js'));
+  for (const asset of ['main.js', 'database/install.js', 'database/sqlite.worker.js', 'openapi.yaml']) {
+    const check = rollback.indexOf('test -s api.bak/dist/' + asset);
+    assert.ok(check >= 0 && check < rollback.indexOf('service snapcopy-api stop'), asset);
+  }
   assert.ok(rollback.includes('service snapcopy-api stop'));
   assert.ok(rollback.includes('repeat **steps 2 and 3**'));
   assert.ok(rollback.includes('[Deploy the API](#deploy-the-api)'));
@@ -355,13 +360,12 @@ test('keeps local links and sections referenced by the app READMEs available', (
   }
 });
 
-test('restricts upgrades to the versioned events path and permits the production origin', () => {
+test('forwards only the bare event upgrade and keeps private routes out of access logs', () => {
   assert.equal(api.EVENT_ORIGINS, 'https://snapcopy.cc');
   assert.ok(nginx.includes("connect-src 'self' wss://snapcopy.cc;"));
-  assert.ok(nginx.includes('map "$uri:$http_upgrade" $snap_upgrade {'));
-  assert.match(nginx, /default "";\s+~\*\^\/api\/v2\/events:websocket\$ websocket;/);
-  assert.match(nginx, /map \$snap_upgrade \$snap_connection \{\s+default close;\s+websocket upgrade;/);
-  const proxy = nginx.split('location ^~ /api/v2/ {')[1];
+  assert.match(nginx, /map "\$request_uri:\$http_upgrade" \$snap_upgrade \{\s*default "";\s*"\/api\/v2\/events:websocket" websocket;\s*\}/);
+  assert.match(nginx, /map \$snap_upgrade \$snap_connection \{\s*default "";\s*websocket upgrade;\s*\}/);
+  const proxy = nginx.split('location ^~ /api/v2/ {')[1].split('location ~')[0];
   for (const directive of [
     'proxy_http_version 1.1;',
     'proxy_set_header Upgrade $snap_upgrade;',
@@ -370,13 +374,16 @@ test('restricts upgrades to the versioned events path and permits the production
   ]) {
     assert.ok(proxy.includes(directive), directive);
   }
-  assert.match(nginx, /location = \/index\.csr\.html \{[^}]+access_log off;/);
+  assert.match(nginx.split('location / {')[0], /access_log off;/);
+  assert.doesNotMatch(nginx, /access_log (?!off;)/);
 });
 
 test('checks the packaged contract before a destructive schema 4 reset', () => {
   assert.ok(readme.includes('schema 4, WAL enabled'));
   assert.ok(storageGuide.includes('Initialized SQLite <engine>, schema 4'));
   const reset = storageGuide.split('## 2. Roll out the storage layer')[1].split('## 3.')[0];
+  assert.ok(reset.indexOf('-r dist/database/sqlite.worker.js') > 0);
+  assert.ok(reset.indexOf('-r dist/database/sqlite.worker.js') < reset.indexOf('find "$dir" -xdev'));
   assert.ok(reset.indexOf('-r dist/openapi.yaml') > 0);
   assert.ok(reset.indexOf('-r dist/openapi.yaml') < reset.indexOf('find "$dir" -xdev'));
   assert.ok(readme.includes('test -s api.bak/dist/openapi.yaml'));

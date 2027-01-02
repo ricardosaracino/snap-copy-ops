@@ -10,7 +10,7 @@ Before editing, run `git status --short` and review the relevant diff. Preserve 
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Production settings | Compare [Nginx](snapcopy.conf), the [service unit](snapcopy-api.service) and the [environment template](api.env) with the [production layout](README.md#production-layout).       |
 | Transfer storage    | Check the [SQLite runbook](handoffs/sqlite-wal.md) before editing deployment or rollback instructions. API deployments start empty. Ordinary restarts preserve the current store. |
-| Verification        | Run `node --test scripts/config.spec.mjs` locally. The tests read README headings, examples and file links. Report any live checks separately.                                    |
+| Verification        | Run `node --test scripts/config.spec.mjs scripts/check-apk.spec.mjs` locally. The tests read README headings, examples and file links. Report any live checks separately.                                    |
 
 ## Current contract and clean deployments
 
@@ -21,8 +21,10 @@ Before editing, run `git status --short` and review the relevant diff. Preserve 
   with empty transfer storage and the target schema. Follow the
   [Ops reset procedure](https://github.com/ricardosaracino/snap-copy-ops/blob/main/handoffs/sqlite-wal.md).
   Ordinary restarts reuse the current store. Never reset on startup or erase users’ saved copies.
-- Avoid Angular `@defer` and RxJS `defer()`. Keep cancellation, cleanup and retry behavior
-  covered by tests.
+- In Snap Copy Web, use Angular `@defer` only for the header's popup menus. Keep the
+  triggers available immediately and open the requested menu on the first click or keypress.
+  Render dialogs, key prompts and transfer views directly. Never use RxJS `defer()`.
+  Cover cancellation, cleanup and retries in tests.
 
 ## Git permissions
 
@@ -69,7 +71,7 @@ When intent is unclear, answer the question and stop.
   Put each local `ssh` or `scp` step on its own line. In `cmd` fences, end each nonfinal
   step of a chain with `&& ^` and start the next line without indentation. Include a matching
   PowerShell 7+ and Bash block with `&&` at each break. Label Bash-only examples separately.
-- Run `node --test scripts/config.spec.mjs` and `git diff --check` before handing back changes.
+- Run `node --test scripts/config.spec.mjs scripts/check-apk.spec.mjs` and `git diff --check` before handing back changes.
   Report what passed and what could not be verified. The tests read documentation locally.
 - Do not connect to a live host, change infrastructure or deploy a release unless the user
   explicitly requests it. Keep access tokens, transfer identifiers and private data out of output.
