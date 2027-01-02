@@ -2,16 +2,17 @@
 
 [Project handoffs](README.md) · [Shared feature brief](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/handoffs/sender-recovery.md) · [HTTP contract](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/HTTP.md)
 
-## Goal
+## Current contract
 
-A transfer UUID identifies the session. A random six-digit code restores read-only status for up to ten minutes, capped by transfer expiry. Rotate it on use without extending its lifetime. Five bad guesses disable recovery only. Never expose the code in a URL, QR, log or persistent client storage.
+A sender-created transfer returns three different grants. Web keeps the recovery token in
+the private sender URL fragment. Redeeming it rotates the write, receipt and recovery
+tokens together. The old address stops working. This does not extend the deadline.
+A Secure Copy sender must enter the original key again. Local queues cannot be recovered.
 
-Secure Copy still requires the original key for local decryption. A code cannot restore write access, queued files, previews or keys. Keep the current writer independent of the status grant.
-
-## Next steps
-
-Review the reverse proxy and the [SQLite runbook](sqlite-wal.md) before rollout. Bypass caching for private routes. Exclude credentials, request bodies and identifiers from logs and traces. Exercise throttling and redaction with synthetic transfers. Confirm ordinary restarts preserve attempt limits. Follow the empty-store policy for API deployments.
+Windows checks and discards the recovery token. Reverse Copy uses a temporary invitation
+and has no recovery grant. Never put sender credentials in a download URL or QR code.
 
 ## Verification
 
-Planned. The current baseline has no sender recovery flow. Run [RCV](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/TESTING.md#scenarios) against both Standard and Secure Copy before rollout.
+Follow the [delivery checks](../README.md#delivery-checks) on staging. Exclude tokens, claims and identifiers from diagnostics.
+Run [RCV](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/TESTING.md#scenarios) with disposable data.

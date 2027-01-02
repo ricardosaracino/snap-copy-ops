@@ -9,9 +9,9 @@ Status describes the linked scope on `main`. Confirm deployment or store availab
 | Handoff | Status | Where to resume |
 | --- | --- | --- |
 | [SQLite WAL](sqlite-wal.md) | Implemented | Verify the clean deployment procedure and restart behaviour with `node --test scripts/config.spec.mjs`. |
-| [Sender recovery](sender-recovery.md) | Planned | Recover private sender status with a one-time code. |
-| [Transfer receipts](transfer-receipts.md) | Planned | Verify private status updates after a confirmed save. |
-| [Burn after download](burn-after-download.md) | Planned | Verify protected reads and cleanup after a confirmed save. |
+| [Sender recovery](sender-recovery.md) | Partial | Check grant rotation and private sender access. |
+| [Transfer receipts](transfer-receipts.md) | Partial | Verify private status updates after client confirmation. |
+| [Burn after download](burn-after-download.md) | Partial | Verify protected reads and cleanup after client confirmation. |
 
 Use the [SQLite WAL runbook](sqlite-wal.md) for every API deployment, including same-build
 redeployments and rollbacks. Stop the service, clear both upload roots and SQLite, and install

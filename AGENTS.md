@@ -12,6 +12,18 @@ Before editing, run `git status --short` and review the relevant diff. Preserve 
 | Transfer storage    | Check the [SQLite runbook](handoffs/sqlite-wal.md) before editing deployment or rollback instructions. API deployments start empty. Ordinary restarts preserve the current store. |
 | Verification        | Run `node --test scripts/config.spec.mjs` locally. The tests read README headings, examples and file links. Report any live checks separately.                                    |
 
+## Current contract and clean deployments
+
+- No backward compatibility and no migrations. Keep one current API, event protocol, client
+  format and complete database schema. Remove superseded code, adapters and examples.
+  Update tests and affected documentation in the same change. Never negotiate a legacy format.
+- Coordinate breaking changes across the suite. Every API deployment or rollback starts
+  with empty transfer storage and the target schema. Follow the
+  [Ops reset procedure](https://github.com/ricardosaracino/snap-copy-ops/blob/main/handoffs/sqlite-wal.md).
+  Ordinary restarts reuse the current store. Never reset on startup or erase users’ saved copies.
+- Avoid Angular `@defer` and RxJS `defer()`. Keep cancellation, cleanup and retry behavior
+  covered by tests.
+
 ## Git permissions
 
 - Leave edits unstaged for review by default. A request to commit authorizes staging and committing the requested work. A request to push also authorizes the necessary commit and a normal push to the requested branch, including `main` when specified.
@@ -122,7 +134,7 @@ Maintain two changelog files in the project root. Operations-only changes belong
 - Maintain a comprehensive history without character limits.
 - Include features, improvements, bug fixes, performance optimizations, security updates, breaking changes, dependency updates, and technical improvements.
 - Include relevant architectural, infrastructure, and build changes.
-- Document required migration or upgrade steps.
+- Document clean deployment and coordinated release steps.
 - Use descriptive Markdown bullet points.
 - Group changes under the following headings, omitting empty sections.
   - `### Added`

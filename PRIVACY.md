@@ -1,6 +1,6 @@
 # Snap Copy Ops Privacy Policy
 
-Last updated: 2026-12-30
+Last updated: 2027-01-02
 
 This repository documents how to run Snap Copy. The examples use placeholder credentials.
 You can read the guide and run its local checks without providing files, transfer links or
@@ -31,8 +31,9 @@ backups. This procedure leaves downloaded copies, Git history, support mail and 
 
 The example uses Cloudflare for traffic delivery and DigitalOcean for hosting. Servers and
 proxies may process IP addresses, requested paths and browser information. The example disables
-Nginx access logging for the API. Other requests, including visits to download pages, may
-still appear in logs. Restrict access to those logs and remove identifying details before
+Nginx access logging for the API, event upgrades and the client shell used by transfer
+links. Edge and error logs can still include paths. Keep authorization headers, claims,
+request bodies and WebSocket frames out of diagnostics. Restrict access to those logs and remove identifying details before
 sharing diagnostics.
 
 ## Contact and updates <!-- #contact -->

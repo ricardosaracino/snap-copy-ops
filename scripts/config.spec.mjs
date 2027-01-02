@@ -133,7 +133,7 @@ test('deploys each build to its live directory after refreshing its backup', () 
       ? [
         backup, 'service snapcopy-api stop', upload,
         'test -s dist/database/install.js',
-        'chmod -R a+rX dist && npm ci --omit=dev',
+        'chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts',
         '**2. Reset storage on every API deployment.**',
         '**3. Start and verify.**',
         'service snapcopy-api start && service snapcopy-api status --no-pager --lines=0',
@@ -353,4 +353,34 @@ test('keeps local links and sections referenced by the app READMEs available', (
   ]) {
     assert.ok(headings.includes(id), id);
   }
+});
+
+test('restricts upgrades to the versioned events path and permits the production origin', () => {
+  assert.equal(api.EVENT_ORIGINS, 'https://snapcopy.cc');
+  assert.ok(nginx.includes("connect-src 'self' wss://snapcopy.cc;"));
+  assert.ok(nginx.includes('map "$uri:$http_upgrade" $snap_upgrade {'));
+  assert.match(nginx, /default "";\s+~\*\^\/api\/v2\/events:websocket\$ websocket;/);
+  assert.match(nginx, /map \$snap_upgrade \$snap_connection \{\s+default close;\s+websocket upgrade;/);
+  const proxy = nginx.split('location ^~ /api/v2/ {')[1];
+  for (const directive of [
+    'proxy_http_version 1.1;',
+    'proxy_set_header Upgrade $snap_upgrade;',
+    'proxy_set_header Connection $snap_connection;',
+    'proxy_set_header X-Forwarded-Proto $scheme;',
+  ]) {
+    assert.ok(proxy.includes(directive), directive);
+  }
+  assert.match(nginx, /location = \/index\.csr\.html \{[^}]+access_log off;/);
+});
+
+test('checks the packaged contract before a destructive schema 4 reset', () => {
+  assert.ok(readme.includes('schema 4, WAL enabled'));
+  assert.ok(storageGuide.includes('Initialized SQLite <engine>, schema 4'));
+  const reset = storageGuide.split('## 2. Roll out the storage layer')[1].split('## 3.')[0];
+  assert.ok(reset.indexOf('-r dist/openapi.yaml') > 0);
+  assert.ok(reset.indexOf('-r dist/openapi.yaml') < reset.indexOf('find "$dir" -xdev'));
+  assert.ok(readme.includes('test -s api.bak/dist/openapi.yaml'));
+  assert.ok(readme.includes('SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts'));
+  assert.ok(readme.includes('X-Snap-Copy-Claim'));
+  assert.ok(readme.includes('X-Snap-Copy-Burn'));
 });

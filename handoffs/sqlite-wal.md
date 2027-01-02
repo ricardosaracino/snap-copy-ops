@@ -17,7 +17,7 @@ Recipients keep their downloaded copies. There is no migration or transfer data 
 
 The [API storage implementation](https://github.com/ricardosaracino/snap-copy-api/blob/main/handoffs/sqlite-wal.md)
 uses one local SQLite database for Standard, Secure and Reverse Copy. The current build uses
-**schema 3**. The build owns the complete schema. Do not run individual SQL drops, change
+**schema 4**. The build owns the complete schema. Do not run individual SQL drops, change
 `user_version`, import metadata, or edit the running database. Replacing the dedicated store
 offline and running the installer recreates every table, constraint and index together.
 
@@ -74,7 +74,7 @@ The final command runs the compiled installer behind `npm run db:init`.
   cd /opt/snapcopy/api
   [[ $(systemctl show snapcopy-api -p LoadState --value) == loaded ]]
   [[ $(systemctl show snapcopy-api -p ActiveState --value) == inactive ]]
-  [[ -s dist/main.js && -s dist/database/install.js && -d node_modules ]]
+  [[ -s dist/main.js && -s dist/openapi.yaml && -s dist/database/install.js && -d node_modules ]]
   [[ $(stat -c '%U:%a' /etc/snapcopy/api.env) == root:600 ]]
   if grep -q REPLACE_BEFORE_DEPLOY_DO_NOT_COMMIT /etc/snapcopy/api.env; then exit 1; fi
   systemd-run --unit=snapcopy-db-init --wait --pipe --collect \
@@ -86,7 +86,7 @@ base=/var/lib/snapcopy/v2
 [[ $NODE_ENV == production && $WEB_ROOT == /var/www/snapcopy/ ]]
 [[ $UPLOAD_DIR == "$base/uploads" && $SECURE_UPLOAD_DIR == "$base/secure-uploads" ]]
 [[ $DATABASE_PATH == "$base/database/snapcopy.db" ]]
-[[ -r dist/main.js && -r dist/database/install.js ]]
+[[ -r dist/main.js && -r dist/openapi.yaml && -r dist/database/install.js ]]
 /usr/bin/node -e '
   const [a,b,c] = process.versions.sqlite.split(".").map(Number)
   if (!(a > 3 || (a === 3 && (b > 51 || (b === 51 && c >= 3))))) process.exit(1)
@@ -108,7 +108,7 @@ RESET
 ```
 
 The three directories remain in place. Hidden entries such as `.incoming` and `.thumbs`
-are removed too. Expect exit code zero and `Initialized SQLite <engine>, schema 3` for the
+are removed too. Expect exit code zero and `Initialized SQLite <engine>, schema 4` for the
 current build. On failure, **keep the API stopped**. Check the failing step and correct it.
 If initialization partially completed, repeat the entire offline reset for this deployment.
 Never delete SQLite sidecars while any process has the database open.
@@ -119,7 +119,7 @@ Do not put this block in `ExecStartPre`, a startup hook, boot job or restart pol
 ## 3. Verify and monitor
 
 1. Check [startup](../README.md#api-and-transfer-access) twice, across the restart interval.
-   Expect `SQLite <engine>, schema 3, WAL enabled` for the current API. Verify one stable
+   Expect `SQLite <engine>, schema 4, WAL enabled` for the current API. Verify one stable
    process and no growing restart count. Startup verifies the identity, schema, WAL, foreign
    keys, full synchronization, checkpoint settings and integrity checks.
 2. Before accepting new shares, try a disposable pre-deployment read link in both modes.
@@ -154,9 +154,13 @@ A service restart retains the manifest. An API deployment clears it with the tra
 
 Test browser and native receiving. Check for a real `101` upgrade through the public proxy
 at `/api/v2/events` and a successful ticket subscription. Verify reconnection refreshes the
-list and stopping intake revokes writes. The [Nginx template](../snapcopy.conf) lacks explicit
-WebSocket upgrade forwarding. Verify the deployed proxy separately before relying on live
-updates. Exercise manual refresh with upgrades blocked.
+list and stopping intake revokes writes. The [Nginx template](../snapcopy.conf) forwards
+upgrades on that exact path. Repeat the [delivery checks](../README.md#delivery-checks)
+through the public proxy and exercise manual refresh with upgrades blocked.
+
+On ordinary restart, schema 4 retains unexpired files, sender grant digests, receipts
+and completed claims. It drops unfinished streaming claims. Reverse Copy invitations and
+their private access end. Every API deployment clears all of this state.
 
 ## 4. Backups and recovery
 

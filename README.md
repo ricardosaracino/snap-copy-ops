@@ -3,7 +3,7 @@
 This guide covers [Snap Copy](https://snapcopy.cc/) production configuration [2.0.0](VERSION),
 the [web app](https://github.com/ricardosaracino/snap-copy-web) and the
 [SQLite-backed API](https://github.com/ricardosaracino/snap-copy-api). Build each application
-in its own checkout. Pushing to this repository does not deploy a release.
+in its own checkout. This configuration targets Web and API 2.2.0. Pushing to this repository does not deploy a release.
 
 **Every API deployment permanently clears all transfers.** This includes redeploying the
 same build and rolling back. Stop the API, clear Standard and Secure uploads and SQLite,
@@ -62,18 +62,16 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
   [API environment](#deploy-the-environment) and [Nginx site](#deploy-nginx) before
   [checking both modes](#api-and-transfer-access). If checks fail, restore the saved layout
   and [roll back](#roll-back) the affected configuration files.
-- **Storage.** The API requires `DATABASE_PATH` and the current schema (3). Use the
+- **Storage.** The API requires `DATABASE_PATH` and the current schema (4). Use the
   [private paths](#api-environment) in the production template. There is no migration.
   Announce downtime and loss of active transfers before closing traffic.
 - **Clients.** Coordinate API, Web, Windows and Android on the UUID-only `/api/v2` contract.
   Uploads and listings return `uuid` for file requests and a separate `filename`.
   Check [client readiness](https://github.com/ricardosaracino/snap-copy-proposal/blob/main/handoffs/project-suite.md#release-sequence)
   and test both modes before opening traffic.
-- **Receive.** Verify a WebSocket upgrade through the public proxy. The supplied Nginx
-  template lacks explicit upgrade forwarding for `/api/v2/events`. See the [runbook](handoffs/sqlite-wal.md).
-- **From before 2.0.0.** Replace any old `/api` [web build override](#web-build), review the
-  [Nginx site](#nginx-reference-configuration) and save the [Cloudflare rules](#cache-rules-and-html).
-  Bypass the cache for `/api/v2/*` before deploying.
+- **Live updates.** Install the [Nginx site](#deploy-nginx) before testing intake and receipts.
+  Set `EVENT_ORIGINS=https://snapcopy.cc`. Bypass the cache for `/api/v2/*` and allow
+  WebSocket upgrades at the edge. Follow the [delivery checks](#delivery-checks).
 
 ### Preflight checks
 
@@ -123,7 +121,7 @@ window. Deploy the API environment, systemd unit or Nginx site only when that fi
 ### Deploy the API
 
 **Local · `snap-copy-api`** — Run the checks, build and review the audit. `npm run check`
-ends with `npm run build`. Confirm `dist/main.js` and `dist/database/install.js` exist.
+ends with `npm run build`. Confirm `dist/main.js`, `dist/openapi.yaml` and `dist/database/install.js` exist.
 
 ```bash
 npm ci
@@ -148,7 +146,7 @@ follow the offline instructions below before step 2.
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" && ^
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" && ^
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ && ^
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/database/install.js && chmod -R a+rX dist && npm ci --omit=dev"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
 ```
 
 <details>
@@ -158,7 +156,7 @@ ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api/dist/main.js && test ! -L api && rm -rf -- api.bak && cp -a api api.bak" &&
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && service snapcopy-api stop && rm -rf -- dist" &&
 scp -r dist package.json package-lock.json root@ssh.snapcopy.cc:/opt/snapcopy/api/ &&
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/database/install.js && chmod -R a+rX dist && npm ci --omit=dev"
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy/api && test -s dist/main.js && test -s dist/openapi.yaml && test -s dist/database/install.js && chmod -R a+rX dist && SCARF_ANALYTICS=false npm ci --omit=dev --ignore-scripts"
 ```
 
 </details>
@@ -397,8 +395,10 @@ separately. Keep `Content-Length` for progress and `Content-Disposition` for Sta
 `connect-src`. Configure the API or reverse proxy to allow the specific web origin.
 
 - Handle `OPTIONS` preflights and allow `GET`, `HEAD`, `POST`, `PUT` and `DELETE`.
-- Accept the request headers used by the app, including `Authorization` and `Content-Type`.
-- Expose `Content-Disposition`, `Transfer-Expires-At` and `Date` to the browser.
+- Allow `Authorization`, `Content-Type`, `X-Snap-Copy-Claim` and `X-Snap-Copy-Burn`.
+- Expose `Content-Disposition`, `Transfer-Expires-At`, `Date`, `Retry-After`,
+  `X-Snap-Copy-Claim` and `X-Snap-Copy-Burn` to the browser.
+- Set `EVENT_ORIGINS` to the exact browser origin and allow the WSS endpoint in `connect-src`.
 
 ## API environment
 
@@ -496,6 +496,27 @@ and disable proxy caching to preserve `Cache-Control: no-store`.
 Keep all six [security headers](https://nginx.org/en/docs/http/ngx_http_headers_module.html) at server level with `always` so they apply to errors.
 In Nginx 1.20.1, adding `add_header` inside a location overrides inherited headers.
 [Hide the upstream copy](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_hide_header) of `X-Content-Type-Options` so clients receive `nosniff` once.
+
+#### Delivery checks
+
+Run these on staging with disposable files in Standard and Secure Copy, in both directions.
+Use the browser network panel without exporting private requests or frames.
+
+1. Verify `/api/v2/openapi.yaml` loads and `/api/v2/docs` serves the current contract.
+   Check `POST /api/v2/event-tickets` returns 201. Only `/api/v2/events` should upgrade
+   to HTTP 101. Confirm a v1 subscription, disconnect, then check for a fresh ticket
+   and an HTTP snapshot. The API sends pings every 25 seconds.
+2. Confirm one upload appears without a page refresh. Change burn, then fetch an
+   original. Require a fresh `X-Snap-Copy-Claim` on each GET and `X-Snap-Copy-Burn: 1`
+   only on a protected file. Previews issue no claim. Reject range requests.
+3. Check that cancellation before dispatch releases the claim. Web confirms at browser
+   handoff and native clients confirm after saving. Check a repeat confirmation with
+   the same claim records one receipt. Only a confirmed burn removes the shared file.
+4. Reload an ordinary Web sender address. Check that the old grants stop working,
+   the file deadlines stay fixed and Secure Copy asks for the key again. End QR intake
+   and verify private access ends while an outstanding download can still confirm.
+5. If any check fails, keep traffic closed and [roll back](#roll-back) the matching
+   builds and configuration together. Every API rollback also starts with empty storage.
 
 #### Upload limits
 
@@ -657,7 +678,7 @@ ssh root@ssh.snapcopy.cc "xargs -I UUID curl --silent --show-error --head --max-
 ```
 
 **Startup.** Expect `active` and `running`. Check the current startup entry for
-`SQLite <engine>, schema 3, WAL enabled`. On a failed restart check `DATABASE_PATH`,
+`SQLite <engine>, schema 4, WAL enabled`. On a failed restart check `DATABASE_PATH`,
 the identity file, permissions and embedded engine. Never clear storage to fix a restart.
 The unit uses `Restart=always` and `RestartSec=5`. Check again after five seconds. If `NRestarts` keeps rising, look for the first Node.js
 error in the journal. Check `/opt/snapcopy/api/dist/main.js` and the dependencies in
@@ -942,7 +963,7 @@ traffic closed and deploy a corrected build. The following commands leave the AP
 **Windows CMD**
 
 ```cmd
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" && ^
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 
@@ -950,7 +971,7 @@ ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_module
 <summary>PowerShell 7+ and Bash</summary>
 
 ```bash
-ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
+ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && test -s api.bak/dist/main.js && test -s api.bak/dist/openapi.yaml && test -s api.bak/dist/database/install.js && test -d api.bak/node_modules && service snapcopy-api stop" &&
 ssh root@ssh.snapcopy.cc "cd /opt/snapcopy && rm -rf -- api/dist api/node_modules && cp -a api.bak/dist api.bak/package.json api.bak/package-lock.json api.bak/node_modules api/"
 ```
 

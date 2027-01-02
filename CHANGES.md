@@ -33,6 +33,7 @@
 
 ### Technical Changes
 
+- Forward WebSocket upgrades only on the event path, allow the production WSS origin and omit deep links from Nginx access logs. Verify schema 4, the bundled OpenAPI file, claims and grant rotation before cutover.
 - Clarify Git permissions and track each handoff in the [status index](handoffs/README.md).
 - Align README navigation and privacy formatting. Add [agent instructions](AGENTS.md#start-here) for configuration, storage and deployment checks.
 - Store Standard and Secure Share uploads in separate directories under `/var/lib/snapcopy/v2/`. Create both directories and deploy the updated API environment. Existing transfers outside the v2 directories will no longer be served.
