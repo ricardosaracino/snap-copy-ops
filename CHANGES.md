@@ -4,7 +4,7 @@
 
 ### Added
 
-- Check APK version, application ID, checksum and App Links against the source checkouts. Check the SQLite worker before reset and rollback.
+- Verify the APK signature and match its certificate to App Links. Check the version, application ID and checksum against the source checkouts. Check the SQLite worker before reset and rollback.
 
 - Document [sender recovery](handoffs/sender-recovery.md), per-file receipts and burn after a confirmed save.
 - Add the private `DATABASE_PATH` and document the [SQLite WAL installer](handoffs/sqlite-wal.md), service permissions, monitoring and [file UUID checks](handoffs/sqlite-wal.md#file-uuid-checks).

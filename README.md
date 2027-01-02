@@ -85,7 +85,8 @@ Check live DNS, firewall and mail settings in the provider dashboards before edi
    files because deployment clears them after backup.
 
 3. Before releasing the matching clients, check the signed APK the Web footer links to.
-   With Android Build Tools on `PATH` (or `AAPT2` set to the full path to `aapt2`), run
+   With a JDK on `PATH` or `JAVA_HOME` set, and the Android SDK Build Tools directory on
+   `PATH` (or `AAPT2` set to the full path to `aapt2` or `aapt2.exe`), run
    the following from the Ops checkout. Supply the local Android and Web directories if
    they differ from the example. Run after signing and before reopening traffic.
 
@@ -94,7 +95,9 @@ node scripts/check-apk.mjs ../snap-copy-android ../snap-copy-web
 ```
 
 The [APK check](scripts/check-apk.mjs) compares the application ID, version name and code,
-SHA-256 file and both App Links documents. It does not sign or publish anything. Use the
+SHA-256 file and both App Links documents. It runs `lib/apksigner.jar verify` from the SDK
+and checks that App Links authorize the actual signer and package. Resolve any failure
+before publishing. Follow the
 [Android release procedure](https://github.com/ricardosaracino/snap-copy-android/blob/main/docs/github-releases.md)
 to verify the signing certificate and publish the signed APK and checksum together. Verify
 the Windows Store package separately with the [submission checklist](https://github.com/ricardosaracino/snap-copy-windows/blob/main/docs/store/SUBMISSION.md).
